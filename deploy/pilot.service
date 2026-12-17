@@ -1,0 +1,20 @@
+# Pilot daemon: voice, agent, desk and the control socket ($XDG_RUNTIME_DIR/pilot/ctl.sock).
+# ExecStart uses /usr/bin/node (the Node.js 24+ package of the distribution). A version manager shim is not used: it
+# can fail in the clean environment of a user unit, for example when PATH lacks /usr/bin.
+# The CLI is bin/pilot in the install root.
+[Unit]
+Description=Pilot voice agent daemon
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/pilot
+ExecStart=/usr/bin/node %h/.local/share/pilot/src/main.js
+Environment=PILOT_RUNTIME=%t/pilot
+UnsetEnvironment=ANTHROPIC_API_KEY
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

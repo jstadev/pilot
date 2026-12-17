@@ -1,0 +1,222 @@
+#!/usr/bin/node
+// Pilot CLI: one command to the daemon's control socket.
+import fs from 'node:fs';
+import net from 'node:net';
+import { runtimeDir, ctlPath } from '../src/ipc.js';
+import { IDS as PROVIDERS, isCompat } from '../src/providers/catalog.js';
+
+const USAGE = `Usage:
+  pilot listen [toggle|on|off] [--mode agent|dictate]
+  pilot mode agent|dictate
+  pilot send "text"
+  pilot stop
+  pilot new
+  pilot peek [toggle|on|off]
+  pilot status
+  pilot settings [--json]    the settings by group; --json prints the plain values
+  pilot import <file>       set every setting in a settings file (JSON, at most 64 KB); an error changes nothing
+  pilot reset               every setting back to its default (the Pilot Cloud device token stays)
+  pilot set <key> <value>   e.g. pilot set keys.talk "SUPER + ALT + T", pilot set popups false, pilot set lineHeight 1.8
+  pilot set cloudToken      the Pilot Cloud device token comes on stdin (empty removes it): pilot set cloudToken < token.txt
+  pilot login <provider> [--api-key]   sign in; with --api-key the key comes on stdin, e.g. pilot login gemini --api-key < key.txt
+                            (claude and codex also sign in with a subscription; the others take an API key only)
+  pilot login-status <provider>
+  pilot logout <provider>   remove the stored API key of a provider other than claude and codex
+  pilot models <provider>   the models of a provider (its server's list for the providers other than claude and codex)
+  providers: ${PROVIDERS.join(', ')}
+  pilot doctor              check the microphone, speech models, typing, sign-in, network, Pilot Cloud and disk
+  pilot tail`;
+const SWITCH = { toggle: 'toggle', on: true, off: false };
+const SOCKET = ctlPath(runtimeDir());
+const IMPORT_MAX = 64 * 1024;
+
+// The settings event as text: one block per group, in the order of the settings table. The device token is never in
+// the event, only whether one is set.
+function printSettings(ev) {
+  const value = (k) => k.startsWith('keys.') ? ev.values.keys?.[k.slice(5)] : ev.values[k];
+  for (const group of ev.groups) {
+    console.log(group);
+    for (const s of ev.schema.filter((x) => x.group === group)) {
+      const v = value(s.key), shown = s.secret ? (v ? 'set' : 'not set') : JSON.stringify(v);
+      console.log(`  ${s.label}: ${shown}   (${s.key})`);
+    }
+  }
+}
+
+function usage(message) {
+  if (message) console.error(message);
+  console.error(USAGE);
+  process.exit(2);
+}
+
+// argv -> the command object, or a usage error.
+function parse(args) {
+  const [name, ...rest] = args;
+  const sw = (v = 'toggle') => Object.hasOwn(SWITCH, v) ? SWITCH[v] : usage(`Use toggle, on or off, not "${v}".`);
+  switch (name) {
+    case 'listen': {
+      const cmd = { cmd: 'listen', on: 'toggle' };
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--mode') cmd.mode = ['agent', 'dictate'].includes(rest[++i]) ? rest[i] : usage('Use --mode agent or --mode dictate.');
+        else cmd.on = sw(rest[i]);
+      }
+      return cmd;
+    }
+    case 'mode':
+      if (rest.length !== 1 || !['agent', 'dictate'].includes(rest[0])) usage('Use pilot mode agent or pilot mode dictate.');
+      return { cmd: 'mode', mode: rest[0] };
+    case 'send': {
+      const text = rest.join(' ');
+      if (!text.trim()) usage('Give the text to send.');
+      return { cmd: 'send', text };
+    }
+    case 'peek':
+      if (rest.length > 1) usage();
+      return { cmd: 'peek', on: sw(rest[0]) };
+    case 'set': {
+      // true, false and numbers are JSON values; anything else is text ("SUPER + ALT + T" may come unquoted).
+      const [key, ...words] = rest, raw = words.join(' ');
+      // The device token comes on stdin, never in argv.
+      if (key === 'cloudToken') return words.length ? usage('Give the token on stdin: pilot set cloudToken < token.txt') : { cmd: 'set', key, value: '' };
+      if (!key || !raw) usage('Give a setting and its value, e.g. pilot set lang en.');
+      return { cmd: 'set', key, value: /^(?:true|false|-?\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw };
+    }
+    case 'login': {
+      const [provider, flag, ...more] = rest;
+      if (!PROVIDERS.includes(provider) || more.length || (flag && flag !== '--api-key')) usage('Use pilot login <provider> [--api-key].');
+      if (isCompat(provider) && !flag) usage(`${provider} signs in with an API key: pilot login ${provider} --api-key < key.txt`);
+      return { cmd: 'login', provider, method: flag ? 'apiKey' : 'subscription' };
+    }
+    case 'logout':
+      if (rest.length !== 1 || !isCompat(rest[0])) usage('Use pilot logout <provider>, for a provider other than claude and codex.');
+      return { cmd: 'logout', provider: rest[0] };
+    case 'login-status':
+      if (rest.length !== 1 || !PROVIDERS.includes(rest[0])) usage('Use pilot login-status <provider>.');
+      return { cmd: 'loginStatus', provider: rest[0] };
+    case 'models':
+      if (rest.length !== 1 || !PROVIDERS.includes(rest[0])) usage('Use pilot models <provider>.');
+      return { cmd: 'models', provider: rest[0] };
+    case 'settings':
+      if (rest.length > 1 || (rest.length && rest[0] !== '--json')) usage();
+      return { cmd: 'settings', ...(rest.length && { json: true }) };
+    case 'import': {
+      if (rest.length !== 1) usage('Give one settings file: pilot import settings.json');
+      // A file problem is not a usage error: the plain reason, exit 1, no usage text.
+      const file = rest[0], fail = (m) => { console.error(m); process.exit(1); };
+      let text;
+      try {
+        if (fs.statSync(file).size > IMPORT_MAX) fail('The settings file must be at most 64 KB.');
+        text = fs.readFileSync(file, 'utf8');
+      } catch (e) {
+        fail(e.code === 'ENOENT' || e.code === 'ENOTDIR' ? `The file ${file} does not exist.`
+          : e.code === 'EACCES' || e.code === 'EPERM' ? `You have no permission to read the file ${file}.`
+            : e.code === 'EISDIR' ? `${file} is a folder, not a file.` : `Cannot read the file ${file}: ${e.message}`);
+      }
+      return { cmd: 'import', text };
+    }
+    case 'reset':
+      if (rest.length) usage();
+      return { cmd: 'reset' };
+    case 'stop': case 'new': case 'status': case 'tail': case 'doctor':
+      if (rest.length) usage();
+      return { cmd: name === 'tail' ? 'subscribe' : name };
+    case '-h': case '--help': case 'help':
+      console.log(USAGE);
+      process.exit(0);
+    default:
+      usage(name ? `Unknown command "${name}".` : '');
+  }
+}
+
+const { json, ...cmd } = parse(process.argv.slice(2));
+// Keys and tokens come on stdin, never in argv: argv shows in the process list and the shell history.
+async function stdin() {
+  let text = '';
+  for await (const chunk of process.stdin) text += chunk;
+  return text.trim();
+}
+if (cmd.method === 'apiKey') {
+  cmd.apiKey = await stdin();
+  if (!cmd.apiKey) usage('Give the API key on stdin.');
+}
+if (cmd.key === 'cloudToken') cmd.value = await stdin();
+const sock = net.connect(SOCKET);
+let here = false;
+sock.on('error', async () => {
+  // After a quit, the Talk and Dictate keys (pilot listen) start Pilot again on Linux.
+  if (cmd.cmd === 'listen' && process.platform === 'linux') {
+    const { spawnSync } = await import('node:child_process');
+    const r = spawnSync('systemctl', ['--user', 'start', 'pilot-desk.service', 'pilot.service', 'pilot-shell.service'], { stdio: 'ignore' });
+    if (r.status === 0) { console.error('Pilot is starting. Press the key again in a few seconds.'); process.exit(1); }
+  }
+  console.error('Pilot is not running. Start it: systemctl --user start pilot');
+  // The doctor still checks this computer without the daemon, read-only.
+  if (cmd.cmd === 'doctor') { here = true; await doctorHere(); }
+  process.exit(1);
+});
+async function doctorHere() {
+  const os = await import('node:os'), path = await import('node:path');
+  const settings = await import('../src/settings.js'), { doctor, format } = await import('../src/doctor.js');
+  const { values } = settings.load(process.env.PILOT_CONFIG || settings.FILE);
+  const stateDir = process.env.PILOT_STATE ? path.resolve(process.env.PILOT_STATE) : path.join(os.homedir(), '.local/state/pilot');
+  const part = (file) => import(file).catch(() => null);
+  const [providers, speechMod] = await Promise.all([part('../src/providers/index.js'), part('../src/speech/index.js')]);
+  const speech = await speechMod?.createSpeech({ dir: path.join(stateDir, 'models') }).catch(() => null);
+  const desk = process.platform === 'linux' ? null : (await part('../src/platform/index.js'))?.platform({ stateDir });
+  console.log(format(await doctor({ values, providers, speech, desk, stateDir })));
+}
+sock.on('connect', () => {
+  sock.write(JSON.stringify(cmd) + '\n');
+  // After a command, a status request: its reply confirms that the daemon took the command, or an error comes first.
+  if (['set', 'import', 'reset'].includes(cmd.cmd)) sock.write('{"cmd":"settings"}\n');
+  else if (!['subscribe', 'status', 'settings', 'login', 'logout', 'loginStatus', 'doctor', 'models'].includes(cmd.cmd)) sock.write('{"cmd":"status"}\n');
+});
+let buf = '';
+sock.setEncoding('utf8');
+sock.on('data', async (chunk) => {
+  buf += chunk;
+  let at;
+  while ((at = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, at);
+    buf = buf.slice(at + 1);
+    let ev;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (cmd.cmd === 'subscribe') { console.log(line); continue; }
+    if (ev.ev === 'error') { console.error(ev.message); process.exit(1); }
+    // The `models` event of a provider (a speech model download has no provider field).
+    if (ev.ev === 'models' && cmd.cmd === 'models' && ev.provider === cmd.provider) {
+      if (ev.error) { console.error(ev.error); process.exit(1); }
+      // One write, and exit once it is out: a pipe takes 500 lines in more than one chunk.
+      const text = ev.models.map((m) => (m.label === m.id ? m.id : `${m.id}   ${m.label}`)).join('\n');
+      return void process.stdout.write(text ? text + '\n' : '', () => process.exit(0));
+    }
+    if (ev.ev === 'login_url') console.log('Open this page to sign in: ' + ev.url);
+    if (ev.ev === 'doctor') {
+      const { format } = await import('../src/doctor.js');
+      console.log(format(ev.checks));
+      process.exit(ev.checks.some((c) => c.status === 'fail') ? 1 : 0);
+    }
+    if (ev.ev === 'login') {
+      const { ev: _, ...status } = ev;
+      if (cmd.cmd === 'loginStatus') console.log(JSON.stringify(status, null, 2));
+      else if (cmd.cmd === 'logout') { console.log(`The key of ${ev.provider} is removed.`); process.exit(0); }
+      else console.log(ev.signedIn ? `Signed in to ${ev.provider} with ${ev.method}.` : `Not signed in to ${ev.provider}.`);
+      process.exit(cmd.cmd === 'loginStatus' || ev.signedIn ? 0 : 1);
+    }
+    if (ev.ev === 'settings') {
+      if (cmd.cmd === 'settings') json || !Array.isArray(ev.groups) ? console.log(JSON.stringify(ev.values, null, 2)) : printSettings(ev);
+      else if (cmd.cmd !== 'set') console.log(cmd.cmd === 'reset' ? 'The settings are back to their defaults.' : 'The settings file is imported.');
+      process.exit(0);
+    }
+    if (ev.ev === 'state') {
+      if (cmd.cmd === 'status') console.log(JSON.stringify(ev, null, 2));
+      process.exit(0);
+    }
+  }
+});
+sock.on('close', () => {
+  if (here) return;
+  if (cmd.cmd === 'subscribe') process.exit(0);
+  console.error('Pilot closed the connection.');
+  process.exit(1);
+});

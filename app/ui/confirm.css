@@ -1,0 +1,14 @@
+/* The confirmation pill (confirm.js). Colours from style.css; Allow uses the accent fill, Deny stays quiet. */
+.confirm { position: absolute; z-index: 10; display: flex; align-items: center; gap: 8px; background: var(--solid);
+  border: 1px solid var(--accent); color: var(--text); animation: in var(--motion) ease-out; }
+.confirm.pill { inset: 0; border-radius: 22px; padding: 0 6px 0 12px; }
+.confirm.panel { left: 8px; right: 8px; top: 8px; flex-wrap: wrap; border-radius: var(--radius); padding: 12px 14px; }
+.confirm-risk { flex: none; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); }
+.confirm-text { flex: 1; min-width: 0; line-height: 1.2; font-size: 12px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.confirm.panel .confirm-text { flex-basis: 100%; order: 2; font-size: 13px; line-height: var(--line); -webkit-line-clamp: 6; }
+.confirm-actions { flex: none; display: flex; gap: 4px; }
+.confirm.panel .confirm-actions { order: 3; margin-inline-start: auto; }
+.confirm .confirm-deny, .confirm .confirm-deny:hover { color: var(--text); background: var(--field); }
+.confirm .confirm-allow, .confirm .confirm-allow:hover { color: var(--on-accent); background: var(--accent-fill); font-weight: 600; }
+.confirm button:hover:not(:disabled) { filter: brightness(1.12); }
+.confirm-allow:disabled { opacity: 0.5; cursor: default; }

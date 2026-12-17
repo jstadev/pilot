@@ -1,0 +1,6 @@
+[Unit]
+Description=Pilot: check GitHub for an update
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/share/pilot/deploy/update.sh check

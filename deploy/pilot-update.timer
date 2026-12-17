@@ -1,0 +1,9 @@
+[Unit]
+Description=Pilot: check for updates every 30 min
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Pilot: the agent's own headless desktop (sway)
+# Not part of the graphical session of the user: it must not touch that compositor's environment.
+
+[Service]
+Type=simple
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY SWAYSOCK I3SOCK
+Environment=WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+Environment=PILOT_RUNTIME=%t/pilot
+ExecStartPre=/usr/bin/mkdir -p -m 700 %t/pilot
+ExecStart=/usr/bin/sway --unsupported-gpu -c %h/.local/share/pilot/deploy/sway.conf
+ExecStopPost=/usr/bin/rm -f %t/pilot/own.env
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

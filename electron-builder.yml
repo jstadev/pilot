@@ -1,0 +1,84 @@
+# Installers of the Pilot desktop app. Speech models and the agent binaries (Claude Code, Codex) are not inside: the
+# app downloads them on first use (src/speech/models.js, src/agent-binary.js).
+# Size budget: the Linux installer is at most 120 MB, so each build takes only the files of its own OS.
+appId: com.koglabs.pilot
+productName: Pilot
+artifactName: pilot-${version}-${os}-${arch}.${ext}
+directories:
+  output: dist
+  # build/icon.png (1024 px): electron-builder makes the Windows .ico, the macOS .icns and the Linux icons from it.
+  buildResources: build
+extraMetadata:
+  homepage: https://github.com/jstadev/pilot
+  author: Koglabs
+# English and Greek UI only: the other Chromium locales are 40 MB.
+electronLanguages: [en-US, el]
+compression: maximum
+# No asar. src/elements.js gives python3, PowerShell and osascript their scripts as file paths, and no outside program
+# reads a file inside app.asar. Measured 2026-12-17 (--linux dir, 3 x 3 runs): asar on starts the pill in the same time
+# (281-287 ms against 277-322 ms) and the unpacked app is 0.6 MB larger. The packages compress the files anyway.
+asar: false
+files:
+  - package.json
+  # src/agent-binary.js reads the pinned version and sha512 of each agent binary from it.
+  - package-lock.json
+  - app/**
+  - src/**
+  - "!**/*.test.js"
+  - "!**/{*.d.ts,*.d.mts,*.d.cts,*.map,*.md,*.markdown,CHANGELOG*,README*,.github,test,tests,__tests__,docs,example,examples}"
+  # Only types: the agent SDK bundles the code it runs.
+  - "!node_modules/@anthropic-ai/sdk/**"
+  - "!node_modules/@types/**"
+  # The agent binaries of every OS: the app downloads the one it needs (src/agent-binary.js).
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+  - "!node_modules/@openai/codex-{linux,darwin,win32}-*/**"
+linux:
+  target: [AppImage, deb, pacman]
+  category: Utility
+  executableName: pilot
+  maintainer: Koglabs
+  # Window class and Wayland app id "pilot" (package.json desktopName), so the desktop can match its windows.
+  desktop:
+    entry:
+      StartupWMClass: pilot
+  files:
+    # A platform file list adds "**/*" again, so each one names the repo folders that the app does not run.
+    - "!{bin,cloud,deploy,docs,shell,test}/**"
+    - "!{*.md,.env*}"
+    # Linux input goes through wtype and the desk (src/platform): nut-js and its image libraries are for Windows and macOS.
+    - "!node_modules/{@nut-tree-fork,jimp,@jimp,gifwrap,image-q,pixelmatch,utif2,omggif,jpeg-js,pngjs,bmp-js,pako,load-bmfont,xml2js,xmlbuilder}/**"
+    - "!node_modules/sherpa-onnx-{win,darwin}-*/**"
+# The static AppImage runtime (type2, 2025-11-08) needs no libfuse2, so the AppImage starts on Arch as it is.
+toolsets:
+  appimage: "1.0.3"
+win:
+  target: [nsis, zip]
+  # No signing certificate yet. rcedit needs wine on Linux: deploy/release.sh turns it on where wine or Windows exists.
+  signAndEditExecutable: false
+  files:
+    # A platform file list adds "**/*" again, so each one names the repo folders that the app does not run.
+    - "!{bin,cloud,deploy,docs,shell,test}/**"
+    - "!{*.md,.env*}"
+    - "!node_modules/@nut-tree-fork/libnut-{darwin,linux}/**"
+    - "!node_modules/sherpa-onnx-{linux,darwin}-*/**"
+    # The clipboard helpers of other systems (a Linux xsel, a 32-bit exe): x64 Windows runs clipboard_x86_64.exe.
+    - "!node_modules/clipboardy/fallbacks/linux/**"
+    - "!node_modules/clipboardy/fallbacks/windows/clipboard_i686.exe"
+nsis:
+  oneClick: true
+  perMachine: false
+mac:
+  # A dmg needs hdiutil (macOS only); deploy/release.sh builds the zip on Linux and both on a Mac.
+  target: [zip, dmg]
+  category: public.app-category.productivity
+  extendInfo:
+    NSMicrophoneUsageDescription: Pilot hears you through the microphone when you turn it on.
+    NSAppleEventsUsageDescription: Pilot controls the apps you name, for the tasks you give it.
+  files:
+    # A platform file list adds "**/*" again, so each one names the repo folders that the app does not run.
+    - "!{bin,cloud,deploy,docs,shell,test}/**"
+    - "!{*.md,.env*}"
+    - "!node_modules/@nut-tree-fork/libnut-{linux,win32}/**"
+    - "!node_modules/sherpa-onnx-{linux,win}-*/**"
+    # macOS has pbcopy: the clipboard helpers of Linux and Windows stay out.
+    - "!node_modules/clipboardy/fallbacks/**"

@@ -1,0 +1,22 @@
+/* The History window (history.js). Colours and controls come from style.css; this file only lays out its parts. */
+.tabs { margin: 10px 16px 0; align-self: flex-start; }
+.hist .searchbar { padding: 10px 0 4px; }
+.hist .dayhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 0 2px; }
+.hist .dayhead h2, .hist h2.sub { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
+.hist h2.sub { padding: 18px 0 2px; }
+.hist .row .name span { overflow-wrap: anywhere; }
+.hist .row .name small { overflow-wrap: anywhere; }
+.hist .turn.failed .req { color: var(--dim); }
+.hist .confirm { display: inline-flex; align-items: center; gap: 4px; }
+.hist .confirm .dim { color: var(--dim); font-size: 12px; }
+.hist button.quiet { color: var(--dim); }
+.hist button.quiet:hover { color: var(--text); }
+.hist .foot { padding: 14px 0 0; }
+.hist .hint { color: var(--dim); font-size: 12px; padding: 12px 0 6px; }
+.hist .noteform { display: flex; flex-direction: column; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.hist .noteform .bar { padding: 0; gap: 4px; }
+.hist input.text { width: 100%; }
+.hist textarea.text { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 10px; outline: none; resize: vertical; min-height: 72px; user-select: text; line-height: 1.4; }
+.hist textarea.text:focus-visible { border-color: #71717a; }
+.hist .note small.pre { white-space: pre-wrap; }

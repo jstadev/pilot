@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in Pilot does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. For a security problem, do not open an issue. Read SECURITY.md first.
+        Remove keys, tokens, passwords and private text from logs before you paste them.
+  - type: input
+    id: version
+    attributes:
+      label: Pilot version
+      placeholder: "0.5.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux (AppImage)
+        - Linux (deb)
+        - Linux (pacman)
+        - Windows (installer)
+        - Windows (zip)
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: os-details
+    attributes:
+      label: OS version and desktop
+      placeholder: "Ubuntu 24.04, GNOME, Wayland"
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Agent provider
+      options:
+        - Claude
+        - ChatGPT
+        - Not related to the agent
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Press Super + Alt + Space.
+        2. Say "open the weather page".
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The output of "pilot doctor" or the lines of the day log in the Pilot state folder, if you have them.
+      render: text

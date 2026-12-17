@@ -1,0 +1,38 @@
+# gitleaks config: the default rules plus narrow allowlists for known fake keys in tests and public model hashes.
+# Each allowlist names its rule and needs both its path and its regex (condition AND), so a real secret in the same
+# file still shows. targetRules is required: without it, gitleaks 8.30 skips the whole file when the path matches.
+# Check: gitleaks dir --no-banner -c .gitleaks.toml .
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake provider keys in unit tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''(^|/)test/(main|compat|providers\.ui)\.test\.js$''']
+regexes = ['''sk-test-0123456789(abcdef)?''', '''sk-or-v1-SECRETKEY0123456789''']
+
+[[allowlists]]
+description = "Fake keys in the redaction and privacy tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''(^|/)test/(web\.privacy|v6-agentsec)\.test\.js$''']
+regexes = ['''Zq8Lm2Xv9Rt4Wp7K(s3Nb6Hd1)?''', '''aB3dE5fG7hJ9kL1m/nP3qR5sT7uV9wX1y/zA3bC5dE7fG9hJ1k/Ab1Cd2Ef3Gh4Ij5K''']
+
+[[allowlists]]
+description = "Random PEM built at test time by rnd() in the redaction test"
+targetRules = ["private-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''(^|/)test/redact\.test\.js$''']
+regexes = ['''-----BEGIN [A-Z ]*PRIVATE KEY-----\\n\$\{rnd\(''']
+
+[[allowlists]]
+description = "SHA-256 hashes of the public speech model files"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)src/speech/models\.js$''']
+regexes = ['''^[0-9a-f]{64}$''']

@@ -1,0 +1,16 @@
+[Unit]
+Description=Pilot overlay (widget, agent cursor, peek view)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+Environment=PILOT_RUNTIME=%t/pilot
+# The widget retries the socket every 2 s while the daemon is down; keep the journal quiet.
+Environment=QT_LOGGING_RULES=quickshell.io.socket.warning=false
+ExecStart=/usr/bin/quickshell -p %h/.local/share/pilot/shell
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
