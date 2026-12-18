@@ -1,5 +1,7 @@
 # Pilot
 
+![Pilot: say the task, keep your screen. Your cursor and the Pilot agent cursor side by side.](docs/images/pilot.png)
+
 Pilot is an open-source voice agent and dictation app for Windows, macOS and Linux.
 
 - **Agent mode:** you talk, and an AI agent acts in your apps and in a browser. The agent works in its own environment
