@@ -393,6 +393,45 @@ function words(cmd) {
   if (cur || any) out.push(cur);
   return out;
 }
+// Options of grep that take the next word as a value, and long options that never take one.
+const GREP_VAL_SHORT = /^-[^efmABCdD]*[efmABCdD]$/;
+const GREP_VAL_LONG = /^--(?:regexp|file|max-count|after-context|before-context|context|directories|devices|binary-files|exclude|exclude-from|exclude-dir|include|label)$/;
+const GREP_NO_VAL_LONG = /^--(?:extended-regexp|fixed-strings|basic-regexp|perl-regexp|ignore-case|no-ignore-case|word-regexp|line-regexp|null-data|no-messages|invert-match|byte-offset|line-number|with-filename|no-filename|only-matching|quiet|silent|text|files-without-match|files-with-matches|count|initial-tab|null|no-group-separator|line-buffered|unix-byte-offsets|recursive|dereference-recursive|mmap)$/;
+// grep recurses by -r, -R, -d recurse, --directories recurse, --dereference-recursive and abbreviations of them:
+// every folder it reads counts as read whole, including cwd when a recursive grep names no file operand.
+function grepSafe(args, cwd, roots) {
+  const holdsSecret = (p) => {
+    const abs = slash(real(absolute(p, cwd)));
+    return within(abs, '/proc') || roots.some((r) => within(slash(r), abs));
+  };
+  let recursive = false, hasPattern = false, after = false, unknownLong = false;
+  const operands = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!after && a === '--') { after = true; continue; }
+    if (!after && a.startsWith('-') && a.length > 1) {
+      if (a.startsWith('--')) {
+        if (/^--(?:rec|deref|dir)/i.test(a)) recursive = true;
+        if (/^--(?:reg|file)(?:=|$)/i.test(a)) hasPattern = true;
+        if (!a.includes('=')) {
+          if (GREP_VAL_LONG.test(a)) i++;
+          else if (!GREP_NO_VAL_LONG.test(a)) unknownLong = true;
+        }
+      } else {
+        if (/^-[^efmABCdD]*[rRd]/.test(a)) recursive = true;
+        if (/^-[^efmABCdD]*[ef]/.test(a)) hasPattern = true;
+        if (GREP_VAL_SHORT.test(a)) i++;
+      }
+      continue;
+    }
+    operands.push(a);
+  }
+  for (const a of args) if (!a.startsWith('-') && holdsSecret(a)) return false;
+  for (const a of operands) if (holdsSecret(a)) return false;
+  if (!recursive) return true;
+  const files = hasPattern ? operands.length : operands.length - 1;
+  return (files > 0 && !unknownLong) || !holdsSecret('.');
+}
 // True when every part of a command (parts joined by |, ||, && or ;) is a read-only program on non-secret paths.
 export function readOnly(command, cwd = HOME) {
   const parts = String(command).split(/\|\||&&|[|;]/);
@@ -402,15 +441,7 @@ export function readOnly(command, cwd = HOME) {
     if (w[0] === 'git' && !GIT_READ.has(w[1])) return false;
     if (w[0] === 'git' && w.some((a) => /^--(?:output|ext-diff|textconv)/.test(a))) return false;
     if (w[0] === 'find' && w.some((a) => FIND_BAD.test(a))) return false;
-    // grep recurses by -r, -R, -d recurse, --directories recurse, --dereference-recursive and abbreviations of them:
-    // every folder it is given counts as read whole. A folder that holds a secret folder or /proc is not read-only.
-    if (w[0] === 'grep') {
-      const roots = [...secretRoots(), ...PROTECTED, '/proc'];
-      for (const a of w.slice(1).filter((x) => !x.startsWith('-'))) {
-        const abs = slash(real(absolute(a, cwd)));
-        if (within(abs, '/proc') || roots.some((r) => within(slash(r), abs))) return false;
-      }
-    }
+    if (w[0] === 'grep' && !grepSafe(w.slice(1), cwd, [...secretRoots(), ...PROTECTED, '/proc'])) return false;
     for (const a of w.slice(1)) {
       const p = a.startsWith('-') ? optPath(a) : a;
       if (p && checkPath(p, false, cwd)) return false;

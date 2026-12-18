@@ -326,7 +326,11 @@ export function load(file = FILE) {
     // The error of a secret names only the key, so the warning stays free of it too.
     if (r.error) warnings.push(`${r.error} Pilot uses ${BY_KEY.get(key).secret ? 'none' : JSON.stringify(key === 'model' ? firstModel(values) : read(DEFAULTS, key))}.`);
     else if (key.startsWith('keys.')) values.keys[key.slice(5)] = r.value;
-    else values[key] = r.value;
+    else {
+      values[key] = r.value;
+      // A non-default provider starts with its own first model ("" for compat) until a valid model in the file sets one.
+      if (key === 'provider' && r.value !== DEFAULTS.provider) values.model = firstModel(values);
+    }
   }
   // A file with a provider and no model of it (or none at all) gets the first model of that provider.
   if (model(values.model, values) === null) values.model = firstModel(values);

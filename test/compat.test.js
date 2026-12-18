@@ -3,8 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { createDaemon } from '../src/main.js';
+import * as settingsStore from '../src/settings.js';
+import * as providersMod from '../src/providers/index.js';
 import { createAgent, complete, ensureAgent } from '../src/providers/index.js';
 import { MAX_ROUNDS, NO_TOOLS, baseUrlOf, retryAfter } from '../src/providers/compat.js';
 import { BIG_CONTEXT, NOT_SIGNED_IN } from '../src/providers/common.js';
@@ -359,11 +364,106 @@ test('compat: bad input is refused at the boundary', async (t) => {
   }
   assert.throws(() => baseUrlOf('custom', ''), /Set the server address/);
   assert.throws(() => baseUrlOf('claude', ''), /Unknown/);
-  // A model that is not set, and a bad address: one sentence each, no request.
-  const { agent: noModel } = make(t, 'http://127.0.0.1:1/v1', { model: null });
-  assert.match((await turn(noModel, 'hi')).summary, /Choose a model/);
+  // A model that is not set (null or ""), and a bad address: one sentence each, no request.
+  for (const empty of [null, '']) {
+    const { agent: noModel } = make(t, 'http://127.0.0.1:1/v1', { model: empty });
+    assert.match((await turn(noModel, 'hi')).summary, /Choose a model/);
+  }
+  const { agent: cleared } = make(t, 'http://127.0.0.1:1/v1', { model: 'llama3.2' });
+  cleared.configure({ model: '' });
+  assert.equal(cleared.state.model, '');
+  assert.throws(() => createAgent({ provider: 'claude', stateDir, config: { model: '' } }), /Bad agent setting/);
   const { agent: public_ } = make(t, 'http://example.com/v1');
   assert.match((await turn(public_, 'hi')).summary, /not valid/);
+});
+
+test('compat: changing baseUrl never leaks the previous server history to the new server', async (t) => {
+  const sA = await server(t, (req, body, n, res) => sse(res, text('From A.')));
+  const sB = await server(t, (req, body, n, res) => sse(res, text('From B.')));
+  const stateDir = directory(t);
+  const { agent: a1 } = make(t, sA.url, { stateDir });
+  assert.equal((await turn(a1, 'secret for A')).ok, true);
+  assert.ok(a1.session);
+  // A new agent on the same stateDir with a different baseUrl starts with a clean session and empty history.
+  const { agent: b1 } = make(t, sB.url, { stateDir });
+  assert.equal(b1.session, null);
+  assert.equal((await turn(b1, 'hello B')).ok, true);
+  assert.deepEqual(sB.requests[0].body.messages.slice(1).map((m) => m.content), ['hello B']);
+  // Recreating an agent for the same server keeps its session and history.
+  const { agent: b2 } = make(t, sB.url, { stateDir });
+  assert.equal(b2.session, b1.session);
+  assert.equal((await turn(b2, 'follow up B')).ok, true);
+  assert.deepEqual(sB.requests[1].body.messages.slice(1).map((m) => m.content), ['hello B', 'From B.', 'follow up B']);
+  // Changing baseUrl via configure() resets the session and history at once.
+  b2.configure({ baseUrl: sA.url });
+  assert.equal(b2.session, null);
+  assert.equal((await turn(b2, 'fresh on A')).ok, true);
+  assert.deepEqual(sA.requests[1].body.messages.slice(1).map((m) => m.content), ['fresh on A']);
+});
+
+test('daemon round trip: switching to a compat provider with empty model and changing baseUrl', async (t) => {
+  const sA = await server(t, (req, body, n, res) => sse(res, text('Reply A.')));
+  const sB = await server(t, (req, body, n, res) => sse(res, text('Reply B.')));
+  const root = directory(t), runtime = path.join(root, 'run'), stateDir = path.join(root, 'state');
+  const settingsFile = path.join(root, 'config.json');
+  class Desk extends EventEmitter {
+    constructor() { super(); this.os = 'linux'; }
+    get ownUp() { return false; } start() {} close() {} setPeek() {} hideCursor() {}
+  }
+  class Voice extends EventEmitter {
+    constructor() { super(); this.listening = false; this.state = 'off'; }
+    stop() {} setLang() {} retag() {}
+  }
+  const d1 = await createDaemon({ runtime, stateDir, settingsFile, bindsFile: null, speech: null, platform: null,
+    provider: providersMod, Desk, Voice });
+  t.after(() => d1.close());
+  const sock = net.connect(path.join(runtime, 'ctl.sock'));
+  await new Promise((r) => sock.on('connect', r));
+  t.after(() => sock.destroy());
+  const events = [];
+  let buf = '';
+  sock.setEncoding('utf8').on('data', (c) => { buf += c; for (let at; (at = buf.indexOf('\n')) >= 0;) { events.push(JSON.parse(buf.slice(0, at))); buf = buf.slice(at + 1); } });
+  const until = async (pred, from = 0, ms = 5000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) {
+      const e = events.slice(from).find(pred);
+      if (e) return e;
+    }
+    throw new Error('timeout; got ' + JSON.stringify(events.slice(from)));
+  };
+  const send = (cmd) => sock.write(JSON.stringify(cmd) + '\n');
+  send({ cmd: 'subscribe' });
+  await until((e) => e.ev === 'settings');
+  // Switching to ollama sets model to "" and must succeed without error.
+  let mark = events.length;
+  send({ cmd: 'set', key: 'provider', value: 'ollama' });
+  await until((e) => e.ev === 'settings' && e.values.provider === 'ollama', mark);
+  assert.equal(d1.settings.model, '');
+  assert.equal(d1.agent.state.model, '');
+  assert.deepEqual(events.slice(mark).filter((e) => e.ev === 'error'), []);
+  // Restarting a daemon from the saved config with provider "ollama" and model "" starts cleanly.
+  const loaded = settingsStore.load(settingsFile);
+  assert.deepEqual([loaded.values.provider, loaded.values.model, loaded.warnings], ['ollama', '', []]);
+  const d2 = await createDaemon({ runtime: path.join(root, 'run2'), stateDir: path.join(root, 'state2'),
+    settings: loaded.values, settingsFile, bindsFile: null, speech: null, platform: null, provider: providersMod, Desk, Voice });
+  t.after(() => d2.close());
+  assert.equal(d2.agent.state.model, '');
+  // Changing baseUrl through the daemon swaps the agent and sends no history from server A to server B.
+  mark = events.length;
+  send({ cmd: 'set', key: 'model', value: 'llama3.2' });
+  await until((e) => e.ev === 'settings' && e.values.model === 'llama3.2', mark);
+  mark = events.length;
+  send({ cmd: 'set', key: 'baseUrl', value: sA.url });
+  await until((e) => e.ev === 'settings' && e.values.baseUrl === sA.url, mark);
+  mark = events.length;
+  send({ cmd: 'send', text: 'private note on A' });
+  await until((e) => e.ev === 'done' && e.ok === true, mark);
+  mark = events.length;
+  send({ cmd: 'set', key: 'baseUrl', value: sB.url });
+  await until((e) => e.ev === 'settings' && e.values.baseUrl === sB.url, mark);
+  mark = events.length;
+  send({ cmd: 'send', text: 'hello on B' });
+  await until((e) => e.ev === 'done' && e.ok === true, mark);
+  assert.deepEqual(sB.requests[0].body.messages.slice(1).map((m) => m.content), ['hello on B']);
 });
 
 test('complete: dictation polish works for a compat provider; bad input and 401 give one sentence', async (t) => {

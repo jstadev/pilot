@@ -65,7 +65,7 @@ export function stepInput(tool, input) {
 export const COMPAT_MODEL = /^[A-Za-z0-9._:/@+-]{1,200}$/;
 function validate({ model, effort, answerLength }, id) {
   const compat = isCompat(id);
-  if (model !== undefined && !(compat && model === null)
+  if (model !== undefined && !(compat && (model === null || model === ''))
     && (typeof model !== 'string' || !(compat ? COMPAT_MODEL : /^[\w.-]{1,60}$/).test(model))) throw new Error('Bad agent setting.');
   if (effort !== undefined && (typeof effort !== 'string' || !/^[\w.-]{1,60}$/.test(effort))) throw new Error('Bad agent setting.');
   if (answerLength !== undefined) promptFor(answerLength);

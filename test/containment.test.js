@@ -131,6 +131,23 @@ test('read-only allowlist: bad input never counts as read-only', () => {
     assert.equal(readOnly(c, '/home/user/proj'), false, JSON.stringify(c));
   }
   assert.equal(readOnly('grep -rn TODO src', '/home/user/proj'), true);
+  // Recursive grep without an explicit file operand searches cwd: never read-only in HOME or /.
+  for (const c of ['grep -r sk-', 'grep -R foo', 'grep -rn foo', 'grep -r -e foo', 'grep -re foo', 'grep -r -efoo',
+    'grep -r -C 2 foo', 'grep -d recurse foo', 'grep --directories=recurse foo', 'grep --recursive foo',
+    'grep --dereference-recursive foo', 'grep --rec foo', 'grep -r --max 5 foo', 'grep foo -r', 'grep -r -- foo']) {
+    assert.equal(readOnly(c, HOME), false, `HOME: ${c}`);
+    assert.equal(readOnly(c, '/'), false, `/: ${c}`);
+    assert.equal(verdict(bash(c, HOME)), 'ask', `hook ask in HOME: ${c}`);
+  }
+  // Safe grep commands stay read-only in HOME and in a project folder.
+  for (const c of ['grep foo notes.txt', 'grep -r foo /tmp/safe', 'grep -r -e foo /tmp/safe', 'grep -r -ecase /tmp/safe']) {
+    assert.equal(readOnly(c, HOME), true, `safe in HOME: ${c}`);
+  }
+  assert.equal(readOnly('grep -r foo', '/home/user/proj'), true);
+  // A dash-prefixed symlink after "--" pointing to HOME is caught too.
+  const work = tmp();
+  fs.symlinkSync(HOME, path.join(work, '-h'));
+  assert.equal(readOnly('grep -r foo -- -h', work), false);
 });
 
 test('finding 12: the agent env holds only allowed names', () => {

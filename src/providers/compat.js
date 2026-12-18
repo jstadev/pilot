@@ -27,6 +27,13 @@ const histories = new Map();
 // The models that refused an image: their tool results go as text only.
 const textOnly = new Set();
 
+// Normalized server address for session isolation: empty falls back to the catalog default.
+function serverKey(id, baseUrl) {
+  const raw = typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : byId(id)?.baseUrl ?? '';
+  if (!raw) return '';
+  try { return new URL(raw).href.replace(/\/+$/, ''); } catch { return raw.replace(/\/+$/, ''); }
+}
+
 // The address of a compat provider: settings baseUrl or the catalog URL. http only to this computer or the LAN, so a
 // key never crosses the internet in clear text.
 export function baseUrlOf(id, baseUrl) {
@@ -249,8 +256,14 @@ export class Agent extends Provider {
     this.idleMs = idleMs;
     this.queue = [];
     this.active = null;
+    const server = serverKey(provider, this.baseUrl);
+    // A new server address never inherits the session or history of another server.
+    if (this.saved?.baseUrl !== undefined && this.saved.baseUrl !== server) {
+      this.session = null;
+      this.saved = null;
+    }
     const kept = histories.get(this.file);
-    this.messages = kept && kept.session === this.session ? kept.messages : [];
+    this.messages = kept && kept.session === this.session && kept.baseUrl === server ? kept.messages : [];
   }
 
   loaded() { return !!this.tools; }
@@ -273,7 +286,9 @@ export class Agent extends Provider {
 
   configure({ baseUrl = this.baseUrl, ...rest } = {}) {
     if (typeof baseUrl !== 'string') throw new Error('Bad agent setting.');
+    const changed = serverKey(this.id, baseUrl) !== serverKey(this.id, this.baseUrl);
     this.baseUrl = baseUrl;
+    if (changed) this.reset();
     super.configure(rest);
   }
 
@@ -492,10 +507,11 @@ export class Agent extends Provider {
     const said = outcome(turn.answer ?? '');
     const ok = worked && !said.failed;
     const summary = (stopped ? 'Stopped.' : worked ? said.text : turn.failure || STOPPED).slice(0, 300);
+    const server = serverKey(this.id, this.baseUrl);
     if (worked && !this.session) {
-      try { this.save(randomUUID()); } catch { /* the next turn starts a new session */ }
+      try { this.save(randomUUID(), { baseUrl: server }); } catch { /* the next turn starts a new session */ }
     }
-    if (this.session) histories.set(this.file, { session: this.session, messages: this.messages });
+    if (this.session) histories.set(this.file, { session: this.session, baseUrl: server, messages: this.messages });
     const done = { ok, summary, ms: Date.now() - turn.at, firstMs: turn.firstMs };
     this.memory.end({ ...done, stopped, usage: turn.usage, turns: turn.rounds + 1 });
     this.desk.hideCursor?.();

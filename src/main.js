@@ -349,10 +349,10 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   const warm = () => { awake(); return Promise.resolve().then(() => agent.warm?.()).catch((e) => fail('agent', e?.message)); };
   // A new provider: the old agent ends (its running turn too). The new one gets its binary now, but no process yet.
   async function swapAgent() {
-    const old = agent;
+    const old = agent, next = makeAgent();
     old.removeAllListeners();
     gate.cancel();
-    agent = makeAgent();
+    agent = next;
     attach(agent);
     changed();
     Promise.resolve().then(() => agent.prepare?.()).catch((e) => fail('agent', e?.message));

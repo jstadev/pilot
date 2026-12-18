@@ -144,9 +144,16 @@ test('load: a missing file gives the defaults; bad values give their default and
     keys: { talk: 'SUPER + ALT + T', dictate: 'SUPER + ALT + D', stop: 'SUPER + ALT + ESCAPE', peek: 'SUPER + ALT + P' } };
   fs.writeFileSync(file, JSON.stringify(old));
   assert.deepEqual(load(file), { values: { ...defaults(), ...old }, audioCmd: null, warnings: [] });
-  // A provider without its model gets the first model of that provider.
+  // A provider without its model gets the first model of that provider ("" for compat providers).
   fs.writeFileSync(file, JSON.stringify({ provider: 'codex' }));
   assert.deepEqual([load(file).values.model, load(file).warnings], ['gpt-6-astra', []]);
+  fs.writeFileSync(file, JSON.stringify({ provider: 'ollama' }));
+  assert.deepEqual([load(file).values.model, load(file).warnings], ['', []]);
+  fs.writeFileSync(file, JSON.stringify({ provider: 'ollama', model: 'llama3.2' }));
+  assert.deepEqual([load(file).values.model, load(file).warnings], ['llama3.2', []]);
+  fs.writeFileSync(file, JSON.stringify({ provider: 'ollama', model: 'bad model' }));
+  assert.equal(load(file).values.model, '');
+  assert.match(load(file).warnings[0], /Pilot uses ""\./);
   fs.writeFileSync(file, JSON.stringify({ provider: 'codex', model: 'claude-opus-5-5', lineHeight: 3 }));
   assert.equal(load(file).values.model, 'gpt-6-astra');
   assert.match(load(file).warnings[0], /model must be one of: gpt-6-astra\. Pilot uses "gpt-6-astra"\./);
