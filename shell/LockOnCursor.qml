@@ -130,7 +130,8 @@ Item {
   // The chip under the frame: the element role while locked on, else the agent name; a caret blinks while typing.
   Rectangle {
     id: chip
-    visible: root.showLabel
+    // Only the element role, or a caret while typing: never the agent or provider name.
+    visible: root.showLabel && (root.typing || root.role !== "")
     x: root.fx - root.fw / 2
     y: root.fy + root.fh / 2 + 6
     height: 20
@@ -145,7 +146,7 @@ Item {
       anchors.centerIn: parent
       spacing: 4
       Text {
-        text: (root.typing ? root.name + " typing" : root.role !== "" ? root.role : root.name).toUpperCase()
+        text: root.typing ? "" : root.role.toUpperCase()
         textFormat: Text.PlainText
         color: root.under
         font.family: Theme.font

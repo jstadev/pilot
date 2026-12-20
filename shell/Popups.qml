@@ -137,7 +137,7 @@ PanelWindow {
       readonly property real padX: Math.round(15 * win.textScale)
       readonly property real padY: Math.round(10 * win.textScale)
       anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
-      width: Math.min(win.cardW, body.implicitWidth + tag.width + 10 + 2 * padX)
+      width: Math.min(win.cardW, body.implicitWidth + 2 * padX)
       // The same padding above and below: Qt puts the extra space of a line height under each line, the last too.
       readonly property real leading: body.lineCount > 0 ? body.implicitHeight / body.lineCount * (1 - 1 / body.lineHeight) : 0
       height: Math.max(Math.round(36 * win.textScale), body.implicitHeight - leading + 2 * padY)
@@ -146,21 +146,10 @@ PanelWindow {
       border.width: 1
       border.color: Theme.accentLine
 
-      Text {
-        id: tag
-        x: pop.padX
-        y: pop.padY
-        text: win.pilot.agentTitle
-        textFormat: Text.PlainText
-        color: Theme.accent
-        font.family: Theme.font
-        font.pixelSize: Math.round(12 * win.textScale)
-        font.weight: Font.DemiBold
-      }
 
       Text {
         id: body
-        x: tag.x + tag.width + 10
+        x: pop.padX
         y: pop.padY
         width: Math.min(implicitWidth, win.cardW - x - pop.padX)
         text: pop.text

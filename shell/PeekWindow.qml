@@ -58,7 +58,7 @@ PanelWindow {
         anchors.left: liveDot.right
         anchors.leftMargin: 8
         anchors.verticalCenter: parent.verticalCenter
-        text: win.pilot.agentTitle + "'s desktop"
+        text: "Pilot's desktop"
         textFormat: Text.PlainText
         color: Theme.text
         font.family: Theme.font
@@ -115,7 +115,6 @@ PanelWindow {
       readonly property real fs: win.pilot.peekW > 0 ? frame.paintedWidth / win.pilot.peekW : 1
 
       ClaudeCursor {
-        name: win.pilot.agentTitle
         visible: frame.status === Image.Ready && win.pilot.peekCx !== null && win.pilot.peekCy !== null
         x: view.fx + (win.pilot.peekCx || 0) * view.fs
         y: view.fy + (win.pilot.peekCy || 0) * view.fs
@@ -128,7 +127,7 @@ PanelWindow {
       Text {
         anchors.centerIn: parent
         visible: frame.status !== Image.Ready
-        text: win.pilot.own === "down" ? win.pilot.agentTitle + "'s desktop is not running" : "Waiting for the first frame"
+        text: win.pilot.own === "down" ? "Pilot's desktop is not running" : "Waiting for the first frame"
         textFormat: Text.PlainText
         color: Theme.faint
         font.family: Theme.font

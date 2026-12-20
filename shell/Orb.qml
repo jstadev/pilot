@@ -1,10 +1,9 @@
 import QtQuick
-import QtQuick.Shapes
 
-// The Pilot pill: a 52 x 28 "liquid glass" capsule with an orb in the centre and no text. The core colour shows the
-// state: idle, listening (a ring breathes with the mic level), working (an arc turns) and done. With `glass: false`
-// only the orb draws (28 x 28), for the panel header. The glow and the shadow are stacked translucent shapes, not a
-// shader, so the pill draws the same on any renderer.
+// The Pilot pill: a round "liquid glass" button with a voice wave inside and no text. The bars show the state:
+// idle (low, calm, slate), listening (they follow the mic level, blue to cyan), working (a wave travels across them,
+// violet) and done (they rise once in green). With `glass: false` only the wave draws (28 x 28), for the panel header.
+// The glass and the shadow are stacked translucent shapes, not a shader, so it draws the same on any renderer.
 Item {
   id: root
 
@@ -17,20 +16,22 @@ Item {
   // The tooltip text; empty shows none.
   property string tip: ""
 
-  readonly property color tint: orbState === "listening" ? "#ff5a5f"
-    : orbState === "working" ? "#ffd166"
-    : orbState === "done" ? "#4ade80" : "#8b93a7"
-  readonly property real lvl: Math.min(1, level * 2.2)
+  readonly property real size: glass ? 40 : 28
+  readonly property real lvl: Math.min(1, level * 2.4)
+  // Bar colours, top and bottom of each bar.
+  readonly property color c1: orbState === "listening" ? "#38bdf8" : orbState === "working" ? "#c084fc"
+    : orbState === "done" ? "#86efac" : "#94a3b8"
+  readonly property color c2: orbState === "listening" ? "#2563eb" : orbState === "working" ? "#7c3aed"
+    : orbState === "done" ? "#22c55e" : "#64748b"
 
-  implicitWidth: glass ? 52 : 28
-  implicitHeight: 28
+  implicitWidth: size
+  implicitHeight: size
   width: implicitWidth
   height: implicitHeight
   Accessible.role: Accessible.Button
   Accessible.name: "Pilot " + tip
 
   // ------------------------------------------------------------ glass body
-  // Soft drop shadow: three rounded rectangles, each a little larger and fainter.
   Repeater {
     model: root.glass ? 3 : 0
     Rectangle {
@@ -38,164 +39,106 @@ Item {
       x: -index
       y: 3 - index
       width: root.width + 2 * index
-      height: root.height + 2 * index
-      radius: height / 2
+      height: width
+      radius: width / 2
       color: "#000000"
       opacity: 0.1 - index * 0.025
     }
   }
-
   Rectangle {
-    id: body
     visible: root.glass
     anchors.fill: parent
-    radius: height / 2
-    color: "#5910131c"
-    // The white top-to-bottom gradient of the glass: 0.28, 0.08, 0.14.
+    radius: width / 2
+    color: "#6610131c"
     Rectangle {
       anchors.fill: parent
       radius: parent.radius
       gradient: Gradient {
-        GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.28) }
-        GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.08) }
-        GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.14) }
+        GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.30) }
+        GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.07) }
+        GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.15) }
       }
     }
-    // The bright rim: 2 px at 35% white.
+    // The soft glow of the state colour under the wave.
+    Rectangle {
+      width: parent.width * 0.7
+      height: width
+      radius: width / 2
+      anchors.centerIn: parent
+      color: root.c2
+      opacity: root.orbState === "idle" ? 0.08 : 0.2 + 0.25 * root.lvl
+      Behavior on color { ColorAnimation { duration: 220 } }
+      Behavior on opacity { NumberAnimation { duration: 120 } }
+    }
+    // A small top highlight, then the bright rim.
+    Rectangle {
+      x: parent.width * 0.22
+      y: parent.height * 0.08
+      width: parent.width * 0.56
+      height: parent.height * 0.22
+      radius: height / 2
+      color: Qt.rgba(1, 1, 1, 0.16)
+    }
     Rectangle {
       anchors.fill: parent
       radius: parent.radius
       color: "transparent"
-      border.width: 2
-      border.color: Qt.rgba(1, 1, 1, 0.35)
+      border.width: 1.2
+      border.color: Qt.rgba(1, 1, 1, 0.32)
     }
   }
 
-  // ----------------------------------------------------------------- orb
-  Item {
-    id: orb
-    width: 28
-    height: 28
+  // ----------------------------------------------------------------- wave
+  // Nine bars under a round envelope, like a voice print in a circle.
+  readonly property var envelope: [0.34, 0.52, 0.72, 0.88, 1.0, 0.88, 0.72, 0.52, 0.34]
+  property real phase: 0
+  NumberAnimation on phase {
+    running: root.visible && root.orbState !== "idle"
+    from: 0
+    to: Math.PI * 2
+    duration: root.orbState === "working" ? 1100 : 1600
+    loops: Animation.Infinite
+  }
+  // Done: the bars rise once.
+  property real pop: 0
+  SequentialAnimation on pop {
+    id: popAnim
+    running: false
+    NumberAnimation { to: 1; duration: 160; easing.type: Easing.OutCubic }
+    NumberAnimation { to: 0; duration: 420; easing.type: Easing.InOutSine }
+  }
+  onOrbStateChanged: if (orbState === "done") popAnim.restart()
+
+  Row {
+    id: wave
     anchors.centerIn: parent
-    opacity: root.connected ? 1 : 0.55
-
-    // The glow under the orb: an ellipse of the state colour at 22% in all, built from four layers.
+    spacing: root.size * 0.04
+    opacity: root.connected ? 1 : 0.5
     Repeater {
-      model: 4
+      model: root.envelope.length
       Rectangle {
         required property int index
-        width: 36 - index * 6
-        height: 14 - index * 2.5
-        radius: height / 2
-        x: (orb.width - width) / 2
-        y: 19 - height / 2
-        color: root.tint
-        opacity: 0.055
-        Behavior on color { ColorAnimation { duration: 180 } }
-      }
-    }
-    // The halo of the core.
-    Repeater {
-      model: 3
-      Rectangle {
-        required property int index
-        width: 12 + (index + 1) * 4
-        height: width
+        readonly property real env: root.envelope[index]
+        readonly property real maxH: root.size * 0.64
+        // Each state moves the bars its own way; the floor keeps a thin line visible.
+        readonly property real amount: root.orbState === "listening"
+            ? 0.4 + 0.6 * root.lvl * (0.7 + 0.3 * Math.sin(root.phase * 3 + index * 1.3))
+          : root.orbState === "working"
+            ? 0.45 + 0.5 * (0.5 + 0.5 * Math.sin(root.phase - index * 0.8))
+          : root.orbState === "done" ? 0.6 + 0.4 * root.pop
+          : 0.55
+        width: root.size * 0.055
+        height: Math.max(width, maxH * env * amount)
         radius: width / 2
-        x: (orb.width - width) / 2
-        y: (orb.height - height) / 2
-        color: root.tint
-        opacity: 0.12
-        Behavior on color { ColorAnimation { duration: 180 } }
-      }
-    }
-
-    // Listening: a ring at r 11 that breathes with the mic level.
-    Rectangle {
-      id: ring
-      width: 22
-      height: 22
-      radius: 11
-      anchors.centerIn: parent
-      color: "transparent"
-      border.width: 1.6
-      border.color: root.tint
-      property real breath: 0
-      opacity: root.orbState === "listening" ? 0.45 + 0.4 * root.lvl : 0
-      scale: 1 + 0.04 * breath + 0.18 * root.lvl
-      visible: opacity > 0.01
-      Behavior on opacity { NumberAnimation { duration: 180 } }
-      Behavior on scale { NumberAnimation { duration: 90 } }
-      SequentialAnimation on breath {
-        running: root.orbState === "listening"
-        loops: Animation.Infinite
-        NumberAnimation { to: 1; duration: 800; easing.type: Easing.InOutSine }
-        NumberAnimation { to: 0; duration: 800; easing.type: Easing.InOutSine }
-      }
-    }
-
-    // Working: a 90 degree arc turns around the core.
-    Item {
-      id: spinner
-      anchors.fill: parent
-      opacity: root.orbState === "working" ? 1 : 0
-      visible: opacity > 0.01
-      Behavior on opacity { NumberAnimation { duration: 180 } }
-      NumberAnimation on rotation {
-        running: spinner.visible
-        from: 0
-        to: 360
-        duration: 900
-        loops: Animation.Infinite
-      }
-      Shape {
-        anchors.fill: parent
-        preferredRendererType: Shape.CurveRenderer
-        ShapePath {
-          strokeColor: root.tint
-          strokeWidth: 2.2
-          fillColor: "transparent"
-          capStyle: ShapePath.RoundCap
-          PathAngleArc {
-            centerX: 14
-            centerY: 14
-            radiusX: 10
-            radiusY: 10
-            startAngle: -90
-            sweepAngle: 90
-          }
+        anchors.verticalCenter: parent.verticalCenter
+        gradient: Gradient {
+          GradientStop { position: 0; color: root.c1 }
+          GradientStop { position: 1; color: root.c2 }
         }
-      }
-    }
-
-    // The core: 12 px in the state colour, with a small white highlight.
-    Rectangle {
-      id: core
-      width: 12
-      height: 12
-      radius: 6
-      anchors.centerIn: parent
-      color: root.tint
-      Behavior on color { ColorAnimation { duration: 180 } }
-      // Done: the core swells once.
-      SequentialAnimation on scale {
-        id: pop
-        running: false
-        NumberAnimation { to: 1.25; duration: 120; easing.type: Easing.OutCubic }
-        NumberAnimation { to: 1; duration: 220; easing.type: Easing.InOutSine }
-      }
-      Rectangle {
-        x: 2.2
-        y: 1.6
-        width: 4.2
-        height: 4.2
-        radius: 2.1
-        color: "#ffffff"
-        opacity: 0.6
+        Behavior on height { NumberAnimation { duration: root.orbState === "listening" ? 70 : 160; easing.type: Easing.OutCubic } }
       }
     }
   }
-  onOrbStateChanged: if (orbState === "done") pop.restart()
 
   // ------------------------------------------------------------- tooltip
   // It sits above the pill and shows after the pointer rests on it.

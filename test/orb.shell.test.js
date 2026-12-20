@@ -1,6 +1,6 @@
 // The Linux pill for real: Quickshell runs shell/ in a headless sway of its own (own runtime folder, own home, own layer
-// namespace), against a small control socket that plays the events of the daemon. The pill is the 52 x 28 glass capsule
-// with the Orb and no text: the core colour follows the state (idle, listening, working, done, back to idle after 3 s),
+// namespace), against a small control socket that plays the events of the daemon. The pill is the 40 px glass circle
+// with a voice wave and no text: the bar colour follows the state (idle, listening, working, done, back to idle after 3 s),
 // a click opens the panel, the tooltip shows on hover, and the pill setting "active" hides it. Pixels come from grim.
 // A headless sway has no pointer, so hover and the click come through the IPC hooks of shell.qml (the same path as the
 // Super key shortcut). Skipped without quickshell, sway and grim. Screenshots go to PILOT_SHOTS when it is set.
@@ -67,8 +67,8 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
   assert.ok(clients.size > 0, 'the overlay subscribed');
   assert.doesNotMatch(qmlErrors, /ERROR|Type .* unavailable|is not a type|ReferenceError|TypeError/, 'the QML loads with no error');
 
-  // The pill is 52 x 28 at the bottom centre of the output: 14 px margin, 8 px of room for its shadow.
-  const CX = 640, CY = 720 - 14 - 8 - 14;
+  // The pill is a 40 px circle at the bottom centre of the output: 14 px margin, 8 px of room for its shadow.
+  const CX = 640, CY = 720 - 14 - 8 - 20;
   // The pixels of a region, as a list of [r, g, b] (a PPM has a three-line header, then the raw bytes).
   const region = (x, y, w, h) => {
     const out = execFileSync('grim', ['-g', `${x},${y} ${w}x${h}`, '-t', 'ppm', '-'], { env: wl });
@@ -77,45 +77,51 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
   };
   const pixel = (x, y) => region(x, y, 1, 1)[0];
   const shot = (name, wide = false) => {
-    if (process.env.PILOT_SHOTS) execFileSync('grim', wide ? ['-g', `${CX - 230},${CY - 420} 460x450`, path.join(process.env.PILOT_SHOTS, name)] : ['-s', '4', '-g', `${CX - 60},${CY - 44} 120x70`, path.join(process.env.PILOT_SHOTS, name)], { env: wl });
+    if (process.env.PILOT_SHOTS) execFileSync('grim', wide ? ['-g', `${CX - 230},${CY - 420} 460x450`, path.join(process.env.PILOT_SHOTS, name)] : ['-s', '4', '-g', `${CX - 60},${CY - 52} 120x80`, path.join(process.env.PILOT_SHOTS, name)], { env: wl });
   };
-  const near = (rgb, hex) => { const want = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)); return rgb.every((v, i) => Math.abs(v - want[i]) <= 8); };
-  // The core is 12 px; the point is inside it and away from the white highlight at its upper left.
-  const core = () => pixel(CX + 3, CY + 3);
+  // The bar colour by hue: slate (idle), blue (listening), violet (working), green (done). The middle bar is at the centre.
+  const hue = ([r, g, b]) => g > r + 40 && g > b + 15 ? 'green' : r > g + 30 && b > g + 30 ? 'violet'
+    : b > r + 50 && b > g + 10 ? 'blue' : Math.abs(r - g) < 25 && Math.abs(g - b) < 40 && r > 60 ? 'slate' : 'other';
+  const near = (rgb, name) => hue(rgb) === name;
+  const core = () => pixel(CX, CY);
+  // The lit height of the middle bar: pixels of the state hue in its column.
+  const barHeight = (name) => region(CX, CY - 12, 1, 25).filter((px) => hue(px) === name).length;
   const until = async (fn, what) => { for (let i = 0; i < 60; i++) { if (fn()) return; await sleep(100); } assert.fail(what + ` (core ${core()})`); };
 
-  // Idle: the core is grey, there is no text, the pill is shown.
-  await until(() => near(core(), '#8b93a7'), 'idle core #8b93a7');
+  // Idle: the bars are slate, there is no text, the pill is shown.
+  await until(() => near(core(), 'slate'), 'idle bars slate');
   assert.equal(status().orb, 'idle');
   assert.equal(status().orbTip, 'Idle');
   assert.equal(status().pillShown, true);
   shot('orb-idle.png');
 
-  // Listening: red, and the ring follows the mic level.
+  // Listening: blue, and the bars follow the mic level.
   emit(state({ listening: true, voice: 'ready' }));
   emit({ ev: 'level', rms: 0.2 });
-  await until(() => near(core(), '#ff5a5f'), 'listening core #ff5a5f');
+  const quiet = barHeight('slate');
+  await until(() => near(core(), 'blue'), 'listening bars blue');
   await sleep(400);
   assert.equal(status().orb, 'listening');
   assert.equal(status().orbTip, 'Listening');
   shot('orb-listening.png');
-  // The ring (r 11, a little wider at a loud mic) puts red pixels 10 to 14 px right of the centre, where the idle pill has none.
-  const ring = region(CX + 10, CY, 5, 1);
-  assert.ok(ring.some(([r, g, b]) => r > g + 60 && r > b + 60), `the ring is red: ${JSON.stringify(ring)}`);
+  // A loud mic makes the middle bar taller than the idle bar.
+  emit({ ev: 'level', rms: 0.45 });
+  await sleep(300);
+  assert.ok(barHeight('blue') > quiet + 2, `the bars follow the voice: ${barHeight('blue')} > ${quiet}`);
 
-  // Working: yellow while the agent acts, and the speech engine transcribes.
+  // Working: violet while the agent acts, a wave travels across the bars.
   emit(state({ agent: 'acting' }));
-  await until(() => near(core(), '#ffd166'), 'working core #ffd166');
+  await until(() => near(core(), 'violet'), 'working bars violet');
   assert.equal(status().orb, 'working');
   shot('orb-working.png');
 
   // Done: green for about 3 s, then idle. A failed turn shows no state of its own.
   emit(state());
   emit({ ev: 'done', ok: true, summary: 'The flight leaves at 07:40.', ms: 10 });
-  await until(() => near(core(), '#4ade80'), 'done core #4ade80');
+  await until(() => near(core(), 'green'), 'done bars green');
   assert.equal(status().orb, 'done');
   shot('orb-done.png');
-  await until(() => near(core(), '#8b93a7'), 'back to idle after 3 s');
+  await until(() => near(core(), 'slate'), 'back to idle after 3 s');
   assert.equal(status().orb, 'idle');
   emit({ ev: 'done', ok: false, summary: 'The agent did not finish the task.', ms: 10 });
   await sleep(500);
@@ -123,7 +129,7 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
 
   // The pill has no text: its pixels at the old text position are the background, not a glyph. The tooltip shows on hover.
   const lit = (px) => px.filter(([r, g, b]) => r + g + b > 30).length;
-  const tipArea = () => region(CX - 60, CY - 44, 120, 26);
+  const tipArea = () => region(CX - 60, CY - 52, 120, 26);
   assert.equal(lit(tipArea()), 0, 'no tooltip while the pointer is away');
   ipc('pilot', 'hover', 'true');
   await sleep(1200);

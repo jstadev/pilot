@@ -17,8 +17,9 @@ PanelWindow {
   readonly property real cardHeight: card.height
   readonly property real bottomGap: 14
 
-  readonly property int pillW: 52
-  readonly property int pillH: 28
+  // The round wave button (Orb.qml).
+  readonly property int pillW: 40
+  readonly property int pillH: 40
   // Room under the card for the pill shadow, and above it for the tooltip.
   readonly property int shadowPad: 8
   readonly property int tipRoom: 34
