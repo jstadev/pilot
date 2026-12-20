@@ -3,10 +3,10 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 
-// Bottom-centre pill. A click on it opens the panel, which grows upward with
-// the feed, a text field and the control buttons; the gear opens the settings
-// in the same card. The window keeps a fixed size; its input mask follows the
-// card, so the empty area lets clicks through.
+// Bottom-centre pill: a 52 x 28 glass capsule with the Orb (Orb.qml) and no text. A click on it opens the panel,
+// which grows upward with the feed, a text field and the control buttons; the gear in the panel opens the settings
+// in the same card. The window keeps a fixed size; its input mask follows the card, so the empty area lets clicks
+// through. For a blur behind the pill, add a Hyprland rule for the layer namespace: `layerrule = blur, pilot-widget`.
 PanelWindow {
   id: win
 
@@ -17,8 +17,11 @@ PanelWindow {
   readonly property real cardHeight: card.height
   readonly property real bottomGap: 14
 
-  readonly property int pillW: 360
-  readonly property int pillH: 44
+  readonly property int pillW: 52
+  readonly property int pillH: 28
+  // Room under the card for the pill shadow, and above it for the tooltip.
+  readonly property int shadowPad: 8
+  readonly property int tipRoom: 34
   readonly property int panelW: 440
   readonly property int panelH: 420
   readonly property int settingsMaxH: 820
@@ -44,7 +47,7 @@ PanelWindow {
   margins.left: Math.max(0, Math.min(pos.x, screenW - implicitWidth))
   margins.bottom: Math.max(0, Math.min(pos.y, screenH - implicitHeight))
   implicitWidth: panelW + 8
-  implicitHeight: (view === "settings" ? settingsMaxH : expanded ? panelH : pillH) + 4
+  implicitHeight: (view === "settings" ? settingsMaxH : expanded ? panelH : pillH + tipRoom) + 4 + shadowPad
   color: "transparent"
   exclusionMode: ExclusionMode.Ignore
   WlrLayershell.layer: WlrLayer.Top
@@ -104,14 +107,17 @@ PanelWindow {
     }
   }
 
-  readonly property string placeholder: {
-    if (!pilot.connected) return "Pilot is not running"
-    if (pilot.voice === "transcribing") return "Transcribing"
-    if (pilot.listening) return pilot.mode === "dictate" ? "Listening. Your words go to the focused window" : "Listening"
-    if (pilot.agent === "thinking") return pilot.agentTitle + " is thinking"
-    if (pilot.agent === "acting") return pilot.agentTitle + " is working"
-    return "Press " + talkKeys + " and talk"
-  }
+  // The Orb state: listening (red), working (yellow; the agent runs or the speech is transcribed), done (green for 3 s
+  // after a finished request), else idle. Nothing shows an error or a click.
+  property bool doneFlash: false
+  property bool hoverHook: false
+  readonly property string orbState: pilot.listening ? "listening"
+    : pilot.agent !== "idle" || pilot.voice === "transcribing" ? "working"
+    : doneFlash ? "done" : "idle"
+  readonly property string orbTip: !pilot.connected ? "Pilot is not running"
+    : orbState === "listening" ? "Listening"
+    : orbState === "working" ? "Working"
+    : orbState === "done" ? "Done" : "Idle"
 
   readonly property string talkKeys: {
     const k = pilot.settings && pilot.settings.keys ? pilot.settings.keys.talk : null
@@ -127,30 +133,32 @@ PanelWindow {
   Connections {
     target: win.pilot
     function onActivity() { activeHold.restart() }
+    function onDone(ok, summary) { if (ok) { win.doneFlash = true; doneHold.restart() } }
   }
-
-  function kindColor(kind) {
-    switch (kind) {
-    case "partial": return Theme.dim
-    case "claude": return Theme.text
-    default: return Theme.text
-    }
+  Timer {
+    id: doneHold
+    interval: 3000
+    onTriggered: win.doneFlash = false
   }
 
   Rectangle {
     id: card
     anchors.bottom: parent.bottom
+    anchors.bottomMargin: win.shadowPad
     anchors.horizontalCenter: parent.horizontalCenter
     width: win.expanded ? win.panelW : win.pillW
-    height: win.view === "settings" ? Math.min(win.settingsMaxH, settingsView.implicitHeight + 16 + win.pillH)
+    height: win.view === "settings" ? Math.min(win.settingsMaxH, settingsView.implicitHeight + 16)
       : win.expanded ? win.panelH : win.pillH
     opacity: win.pillShown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 250 } }
     radius: Theme.radius
-    color: win.expanded || win.view === "settings" ? Theme.solid : Theme.glass
-    border.color: Theme.border
+    // The pill draws itself in the Orb below; the card shows only behind the panel and the settings.
+    color: win.expanded ? Theme.solid : "transparent"
+    border.color: win.expanded ? Theme.border : "transparent"
     border.width: 1
     clip: true
+    Behavior on color { ColorAnimation { duration: Theme.motion } }
+    Behavior on border.color { ColorAnimation { duration: Theme.motion } }
 
     Behavior on width { NumberAnimation { duration: Theme.motion; easing.type: Easing.OutCubic } }
     Behavior on height { NumberAnimation { duration: Theme.motion; easing.type: Easing.OutCubic } }
@@ -160,9 +168,8 @@ PanelWindow {
     // ---------------------------------------------------------------- panel
     Item {
       id: panel
-      anchors { left: parent.left; right: parent.right; top: parent.top; bottom: pill.top }
+      anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
       anchors.margins: 12
-      anchors.bottomMargin: 4
       opacity: win.view === "panel" ? 1 : 0
       visible: opacity > 0
       Behavior on opacity { NumberAnimation { duration: Theme.motion } }
@@ -172,9 +179,22 @@ PanelWindow {
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: 24
 
+        // The same state as the pill, without the glass.
+        Orb {
+          id: headOrb
+          glass: false
+          anchors.left: parent.left
+          anchors.leftMargin: -4
+          anchors.verticalCenter: parent.verticalCenter
+          orbState: win.orbState
+          connected: win.pilot.connected
+          level: win.pilot.level
+        }
+
         Text {
           id: title
-          anchors.left: parent.left
+          anchors.left: headOrb.right
+          anchors.leftMargin: 2
           anchors.verticalCenter: parent.verticalCenter
           text: "Pilot"
           color: Theme.text
@@ -371,7 +391,7 @@ PanelWindow {
     SettingsView {
       id: settingsView
       pilot: win.pilot
-      anchors { left: parent.left; right: parent.right; top: parent.top; bottom: pill.top }
+      anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
       anchors.margins: 12
       opacity: win.view === "settings" ? 1 : 0
       visible: opacity > 0
@@ -379,157 +399,83 @@ PanelWindow {
       onCloseRequested: win.close()
     }
 
-    // ----------------------------------------------------------------- pill
-    Item {
-      id: pill
-      anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-      height: win.pillH
-
-      // Drag moves the widget; a click without a drag opens the panel. Pointer
-      // coordinates inside a layer surface go stale while the compositor moves
-      // it (the old bug: jumps and lag), so the position comes from Hyprland's
-      // global cursor: pill = cursor - grab point.
-      MouseArea {
-        id: dragArea
-        anchors.fill: parent
-        cursorShape: dragged ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-        property real px: 0
-        property real py: 0
-        property real gx: 0
-        property real gy: 0
-        property bool dragged: false
-        property bool waiting: false
-        property bool again: false
-        function ask() {
-          if (waiting) { again = true; return }
-          waiting = true; again = false
-          hyprSock.connected = true
-        }
-        function place(cx, cy) {
-          if (!dragged) return
-          const sx = win.screen ? win.screen.x : 0, sy = win.screen ? win.screen.y : 0
-          pos.x = Math.max(0, Math.min(cx - sx - gx, win.screenW - win.implicitWidth))
-          pos.y = Math.max(0, Math.min(win.screenH - win.implicitHeight - (cy - sy - gy), win.screenH - win.implicitHeight))
-        }
-        onPressed: (m) => {
-          px = m.x; py = m.y; dragged = false
-          const w = mapToItem(win.contentItem, m.x, m.y); gx = w.x; gy = w.y
-        }
-        onPositionChanged: (m) => {
-          if (!dragged && Math.abs(m.x - px) + Math.abs(m.y - py) < 5) return;
-          if (!dragged && pos.x < 0) pos.x = win.margins.left + (win.screenW - win.implicitWidth) / 2;
-          dragged = true;
-          ask()
-        }
-        onReleased: if (dragged) ask()
-        Socket {
-          id: hyprSock
-          path: Quickshell.env("XDG_RUNTIME_DIR") + "/hypr/" + Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket.sock"
-          parser: SplitParser {
-            splitMarker: ""
-            onRead: data => {
-              const m = /(-?[\d.]+),\s*(-?[\d.]+)/.exec(data)
-              if (m) dragArea.place(parseFloat(m[1]), parseFloat(m[2]))
-            }
-          }
-          onConnectionStateChanged: {
-            if (connected) { write("cursorpos"); flush() }
-            else {
-              dragArea.waiting = false
-              if (dragArea.again) dragArea.ask()
-            }
+    // Drag moves the widget; a click without a drag opens the panel. Pointer
+    // coordinates inside a layer surface go stale while the compositor moves
+    // it (the old bug: jumps and lag), so the position comes from Hyprland's
+    // global cursor: pill = cursor - grab point.
+    MouseArea {
+      id: dragArea
+      // The whole pill; with the panel open, its header (the buttons of the header sit above it).
+      z: -1
+      x: 0
+      y: 0
+      width: win.expanded ? parent.width - 120 : parent.width
+      height: win.expanded ? 36 : parent.height
+      hoverEnabled: true
+      cursorShape: dragged ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+      property real px: 0
+      property real py: 0
+      property real gx: 0
+      property real gy: 0
+      property bool dragged: false
+      property bool waiting: false
+      property bool again: false
+      function ask() {
+        if (waiting) { again = true; return }
+        waiting = true; again = false
+        hyprSock.connected = true
+      }
+      function place(cx, cy) {
+        if (!dragged) return
+        const sx = win.screen ? win.screen.x : 0, sy = win.screen ? win.screen.y : 0
+        pos.x = Math.max(0, Math.min(cx - sx - gx, win.screenW - win.implicitWidth))
+        pos.y = Math.max(0, Math.min(win.screenH - win.implicitHeight - (cy - sy - gy), win.screenH - win.implicitHeight))
+      }
+      onPressed: (m) => {
+        px = m.x; py = m.y; dragged = false
+        const w = mapToItem(win.contentItem, m.x, m.y); gx = w.x; gy = w.y
+      }
+      onPositionChanged: (m) => {
+        if (!dragged && Math.abs(m.x - px) + Math.abs(m.y - py) < 5) return;
+        if (!dragged && pos.x < 0) pos.x = win.margins.left + (win.screenW - win.implicitWidth) / 2;
+        dragged = true;
+        ask()
+      }
+      onReleased: if (dragged) ask()
+      Socket {
+        id: hyprSock
+        path: Quickshell.env("XDG_RUNTIME_DIR") + "/hypr/" + Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") + "/.socket.sock"
+        parser: SplitParser {
+          splitMarker: ""
+          onRead: data => {
+            const m = /(-?[\d.]+),\s*(-?[\d.]+)/.exec(data)
+            if (m) dragArea.place(parseFloat(m[1]), parseFloat(m[2]))
           }
         }
-        onClicked: if (!dragged) win.toggle()
-      }
-
-      MicIndicator {
-        id: mic
-        anchors.left: parent.left
-        anchors.leftMargin: 8
-        anchors.verticalCenter: parent.verticalCenter
-        connected: win.pilot.connected
-        listening: win.pilot.listening
-        voice: win.pilot.voice
-        level: win.pilot.level
-      }
-
-      // A click on the mic starts or stops listening at once; the panel stays closed.
-      MouseArea {
-        anchors.fill: mic
-        anchors.margins: -4
-        cursorShape: Qt.PointingHandCursor
-        onClicked: win.pilot.toggleListen()
-      }
-
-      Text {
-        id: line
-        anchors.left: mic.right
-        anchors.leftMargin: 8
-        anchors.right: stateBox.left
-        anchors.rightMargin: 8
-        anchors.verticalCenter: parent.verticalCenter
-        readonly property bool hasLine: win.pilot.connected && win.pilot.lineText.length > 0
-        text: hasLine ? win.pilot.lineText.replace(/\s+/g, " ") : win.placeholder
-        color: hasLine ? win.kindColor(win.pilot.lineKind) : Theme.dim
-        font.family: Theme.font
-        font.pixelSize: 13
-        font.italic: hasLine && win.pilot.lineKind === "partial"
-        textFormat: Text.PlainText
-        elide: hasLine && win.pilot.lineKind === "partial" ? Text.ElideLeft : Text.ElideRight
-        maximumLineCount: 1
-      }
-
-      Row {
-        id: stateBox
-        anchors.right: gearBtn.left
-        anchors.rightMargin: 4
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: 6
-
-        AgentDots {
-          anchors.verticalCenter: parent.verticalCenter
-          agentState: win.pilot.connected ? win.pilot.agent : "idle"
-          showLabel: false
-        }
-
-        Rectangle {
-          visible: win.pilot.connected
-          anchors.verticalCenter: parent.verticalCenter
-          height: 20
-          width: modeText.implicitWidth + 14
-          radius: 6
-          color: win.pilot.mode === "dictate" ? Theme.accentSoft : Theme.hover
-          Behavior on color { ColorAnimation { duration: Theme.motion } }
-          Text {
-            id: modeText
-            anchors.centerIn: parent
-            text: win.pilot.mode === "dictate" ? "Dictate" : "Agent"
-            textFormat: Text.PlainText
-            color: win.pilot.mode === "dictate" ? Theme.accent : Theme.dim
-            font.family: Theme.font
-            font.pixelSize: 11
-            font.weight: Font.Medium
+        onConnectionStateChanged: {
+          if (connected) { write("cursorpos"); flush() }
+          else {
+            dragArea.waiting = false
+            if (dragArea.again) dragArea.ask()
           }
         }
       }
-
-      IconButton {
-        id: gearBtn
-        anchors.right: expandBtn.left
-        anchors.verticalCenter: parent.verticalCenter
-        glyph: "gear"
-        onClicked: win.view === "settings" ? win.close() : win.openSettings()
-      }
-
-      IconButton {
-        id: expandBtn
-        anchors.right: parent.right
-        anchors.rightMargin: 8
-        anchors.verticalCenter: parent.verticalCenter
-        glyph: win.expanded ? "down" : "up"
-        onClicked: win.toggle()
-      }
+      onClicked: if (!dragged && !win.expanded) win.open()
     }
+  }
+
+  // The pill: the Orb sits on the card; the card is as big as the pill while the panel is closed.
+  Orb {
+    id: orb
+    anchors.bottom: card.bottom
+    anchors.horizontalCenter: card.horizontalCenter
+    orbState: win.orbState
+    connected: win.pilot.connected
+    level: win.pilot.level
+    hovered: (dragArea.containsMouse || win.hoverHook) && !dragArea.dragged && !win.expanded
+    tip: win.orbTip
+    opacity: win.pillShown && !win.expanded ? 1 : 0
+    visible: opacity > 0.01
+    Behavior on opacity { NumberAnimation { duration: 250 } }
   }
 }

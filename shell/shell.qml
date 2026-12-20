@@ -31,6 +31,8 @@ ShellRoot {
     function close(): void { widget.close() }
     function send(text: string): bool { return widget.submitText(text) }
     function settings(): void { widget.openSettings() }
+    // Test hook: a headless compositor has no pointer, so the tooltip of the pill is shown from here.
+    function hover(on: bool): void { widget.hoverHook = on }
     // Test hooks for the shortcut recorder: start recording a field (talk,
     // dictate, stop, peek), then feed one key press (Qt key code and
     // modifier flags) through the same handler as a real key press.
@@ -48,7 +50,7 @@ ShellRoot {
       return JSON.stringify({ connected: pilot.connected, listening: pilot.listening, mode: pilot.mode,
         voice: pilot.voice, agent: pilot.agent, peek: pilot.peek, expanded: widget.expanded,
         feed: pilot.feed.count, line: pilot.lineText, view: widget.view, settings: pilot.settings,
-        settingsErrors: pilot.settingsErrors, pillShown: widget.pillShown })
+        settingsErrors: pilot.settingsErrors, pillShown: widget.pillShown, orb: widget.orbState, orbTip: widget.orbTip })
     }
   }
 }

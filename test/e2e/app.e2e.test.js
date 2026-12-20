@@ -8,6 +8,15 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { skip, modelsSkip, home, cleanHomes, launch, view, hello, readJson, until, quit, clipsDir } from './helper.mjs';
 
+// The pill is the Orb with no buttons: a click opens the panel, and the panel has the settings and the mic buttons.
+async function openPanel(app) {
+  const pill = await view(app, 'pill');
+  await pill.locator('.pill').click();
+  return view(app, 'panel');
+}
+const openSettings = async (app) => (await openPanel(app)).getByLabel('Settings').click();
+const toggleMic = async (app) => (await openPanel(app)).getByLabel('Start or stop listening').click();
+
 after(cleanHomes);
 const opts = { skip, timeout: 120000 };
 const config = (dir) => path.join(dir, 'data', 'config.json');
@@ -78,7 +87,7 @@ test('settings: theme, line height and voice reply change, survive a restart, an
   let app = await launch(dir);
   try {
     const pill = await view(app, 'pill');
-    await pill.getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     await choose(st, 'Theme', 'Dark');
@@ -97,7 +106,7 @@ test('settings: theme, line height and voice reply change, survive a restart, an
     // The core loads after the pill draws, so the saved theme comes a moment after the start.
     await until(() => app.evaluate(({ nativeTheme }) => nativeTheme.themeSource === 'dark'), { what: 'the saved dark theme' });
     const pill = await view(app, 'pill');
-    await pill.getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     await settingsRow(st, 'Theme').locator('button.dd').waitFor();
@@ -115,7 +124,7 @@ test('panel: the feed text uses the line height setting', opts, async () => {
   try {
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).settings, { what: 'settings' });
-    await pill.locator('.text').click();
+    await pill.locator('.pill').click();
     const panel = await view(app, 'panel');
     const fontSize = parseFloat(await panel.locator('.feed').evaluate((el) => getComputedStyle(el).fontSize));
     const line = parseFloat(await panel.locator('.feed').evaluate((el) => getComputedStyle(el).lineHeight));
@@ -127,7 +136,7 @@ test('settings: the line height stepper steps down by 0.1 from 2.0', opts, async
   const dir = home({ firstRunDone: true, config: { lineHeight: 2 } });
   const app = await launch(dir);
   try {
-    (await view(app, 'pill')).getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     await settingsRow(st, 'Line height').getByLabel('Less').click();
@@ -139,7 +148,7 @@ test('settings: the voice speed stepper steps up by 0.1 from 1.0', opts, async (
   const dir = home({ firstRunDone: true });
   const app = await launch(dir);
   try {
-    (await view(app, 'pill')).getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     await settingsRow(st, 'Voice speed').getByLabel('More').click();
@@ -151,7 +160,7 @@ test('settings: the Pilot Cloud rows show plain labels, and the token is a passw
   const dir = home({ firstRunDone: true });
   const app = await launch(dir);
   try {
-    (await view(app, 'pill')).getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     const names = await st.locator('.row .name > span').allTextContents();
@@ -177,7 +186,7 @@ test('settings: a hotkey recorded in the settings window is saved', opts, async 
   const dir = home({ firstRunDone: true });
   const app = await launch(dir);
   try {
-    (await view(app, 'pill')).getByLabel('Settings').click();
+    await openSettings(app);
     const st = await view(app, 'settings');
     await st.getByRole('button', { name: 'Advanced settings' }).click();
     await settingsRow(st, 'Stop').locator('button').click();
@@ -191,8 +200,8 @@ test('pill: a moved pill keeps its position after a restart', opts, async () => 
   let app = await launch(dir);
   try {
     const pill = await view(app, 'pill');
-    // The grip is the drag area of the window manager.
-    assert.equal(await pill.locator('.grip').evaluate((el) => getComputedStyle(el).webkitAppRegion ?? getComputedStyle(el).getPropertyValue('-webkit-app-region')), 'drag');
+    // The Orb is one 52 x 28 capsule; the page drags the window itself (the `drag` call), so no area of the window manager.
+    assert.deepEqual(await pill.locator('.pill').evaluate((el) => [el.offsetWidth, el.offsetHeight, el.textContent]), [52, 28, '']);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('view=pill')).setPosition(123, 211));
     await new Promise((r) => setTimeout(r, 500));
   } finally { await quit(app); }
@@ -204,19 +213,18 @@ test('pill: a moved pill keeps its position after a restart', opts, async () => 
   } finally { await quit(app); }
 });
 
-test('pill: the mic button starts and stops listening, and the panel stays closed', { ...opts, skip: modelsSkip }, async () => {
+test('pill: the mic button of the panel starts and stops listening, and the Orb shows it', { ...opts, skip: modelsSkip }, async () => {
   const dir = home({ firstRunDone: true, models: true });
   const app = await launch(dir);
   try {
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).state, { what: 'the core state' });
-    await pill.getByLabel('Microphone').click();
+    await toggleMic(app);
     await until(async () => (await hello(pill)).state.listening, { what: 'listening on' });
-    assert.ok(await pill.locator('.mic.on').isVisible());
-    assert.ok(!app.windows().some((p) => p.url().includes('view=panel')), 'the panel opened');
-    await pill.getByLabel('Microphone').click();
+    assert.equal(await pill.locator('.pill').getAttribute('data-state'), 'listening');
+    await toggleMic(app);
     await until(async () => !(await hello(pill)).state.listening, { what: 'listening off' });
-    assert.equal(await pill.locator('.mic.on').count(), 0);
+    assert.equal(await pill.locator('.pill').getAttribute('data-state'), 'idle');
   } finally { await quit(app); }
 });
 
@@ -233,7 +241,7 @@ test('quit: no speech worker process stays after the app quits', { ...opts, skip
   try {
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).state, { what: 'the core state' });
-    await pill.getByLabel('Microphone').click();
+    await toggleMic(app);
     mine = await until(() => { const w = workers(main); return w.length && w; }, { what: 'a speech worker', timeout: 30000 });
   } finally { await quit(app); }
   await new Promise((r) => setTimeout(r, 2000));
@@ -249,7 +257,7 @@ test('dictation: a spoken clip becomes a final part with the installed model, no
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).state, { what: 'the core state' });
     await record(pill);
-    await pill.getByLabel('Microphone').click();
+    await toggleMic(app);
     const fin = await until(async () => (await events(pill)).find((e) => e.ev === 'final' || (e.ev === 'models' && e.status === 'downloading')), { what: 'a final part', timeout: 60000 });
     assert.notEqual(fin.ev, 'models', `listening started a download of ${fin.id} (${Math.round(fin.total / 1e6)} MB) while ${'base'} is installed`);
     assert.equal(fin.mode, 'dictate');
@@ -267,7 +275,7 @@ test('panel: a typed message without a sign-in opens the sign-in step and shows 
   try {
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).state, { what: 'the core state' });
-    await pill.locator('.text').click();
+    await pill.locator('.pill').click();
     const panel = await view(app, 'panel');
     await record(panel);
     await panel.getByLabel('Message').fill('What time is it?');
@@ -288,7 +296,7 @@ test('panel: stop and new session reach the core, mode buttons switch the mode',
   try {
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).state, { what: 'the core state' });
-    await pill.locator('.text').click();
+    await pill.locator('.pill').click();
     const panel = await view(app, 'panel');
     await panel.getByText('Dictate', { exact: true }).click();
     await until(async () => (await hello(panel)).state.mode === 'dictate', { what: 'mode dictate' });
@@ -335,7 +343,7 @@ test('a corrupt config file: the app starts on defaults, the feed says why, the 
     const pill = await view(app, 'pill');
     await until(async () => (await hello(pill)).settings, { what: 'settings' });
     assert.equal((await hello(pill)).settings.values.theme, 'system');
-    await pill.locator('.text').click();
+    await pill.locator('.pill').click();
     const panel = await view(app, 'panel');
     await panel.locator('.item.error', { hasText: 'is not valid JSON' }).waitFor();
     assert.equal(fs.readFileSync(config(dir), 'utf8'), '{"theme": "dark",');
@@ -381,7 +389,7 @@ test('app wiring: mic list, voice and mic calls check their input, Check setup, 
 
     // History from the panel; a clear removes the cached feed lines.
     await pill.evaluate(() => window.pilot.send({ cmd: 'send', text: 'remember this line' }));
-    await pill.locator('.text').click();
+    await pill.locator('.pill').click();
     const panel = await view(app, 'panel');
     await panel.locator('.feed .item', { hasText: 'remember this line' }).waitFor();
     await panel.getByRole('button', { name: 'History' }).click();

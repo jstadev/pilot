@@ -79,7 +79,7 @@ function applyTheme(theme) {
 nativeTheme.on('updated', () => { for (const [view, w] of windows) if (!VIEWS[view].transparent && !w.isDestroyed()) w.setBackgroundColor(solidBg()); });
 const glass = { frame: false, transparent: true, backgroundColor: '#00000000', resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false };
 const VIEWS = {
-  pill: { ...glass, width: 360, height: 44 },
+  pill: { ...glass, width: 64, height: 40 }, // the 52 x 28 capsule and room for its shadow
   panel: { ...glass, width: 440, height: 420 },
   settings: { frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, width: 460, height: 620 },
   popups: { ...glass, ...popupSize(1), focusable: false, clickThrough: true },
@@ -363,6 +363,8 @@ const CALLS = {
     signIn: !!providers, loginMethods: providers?.loginMethods() ?? [], speech: !!speech, platform: process.platform }; },
   open: (view, name) => (['panel', 'settings', 'peek', 'firstrun', 'history'].includes(name) ? (open(name), true) : false),
   close: (view) => { windows.get(view)?.hide(); return true; },
+  // The pill drags itself: its page sends the new top-left corner (a click and a drag both reach the page).
+  drag: (view, x, y) => (view === 'pill' && Number.isSafeInteger(x) && Number.isSafeInteger(y) && Math.abs(x) < 1e5 && Math.abs(y) < 1e5 ? (windows.get('pill')?.setPosition(x, y), true) : { error: 'Unknown call.' }),
   // The quit button of the panel: the same as Quit in the tray menu.
   quit: (view) => (view === 'panel' ? (app.quit(), true) : { error: 'Unknown call.' }),
   show: (view, on) => {

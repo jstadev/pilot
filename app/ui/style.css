@@ -61,17 +61,26 @@ button:disabled { color: var(--faint); cursor: default; background: none; }
 input { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; outline: none; user-select: text; }
 svg { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-/* Pill */
-.pill { position: absolute; inset: 0; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: var(--glass); border: 1px solid var(--border); border-radius: 22px; }
-.grip { -webkit-app-region: drag; width: 10px; align-self: stretch; cursor: grab; background: radial-gradient(circle, var(--faint) 1px, transparent 1.5px) 0 0 / 5px 5px; margin: 13px 2px; }
-.mic { width: 32px; height: 32px; padding: 0; border-radius: 50%; display: grid; place-items: center; position: relative; }
-.mic.on { color: var(--accent); background: var(--accent-soft); }
-.mic .ring { position: absolute; inset: 2px; border-radius: 50%; border: 2px solid var(--accent); opacity: 0; transition: transform 90ms, opacity 90ms; }
-.pill .text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); cursor: pointer; padding: 6px 4px; }
-.pill .text.live { color: var(--text); }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
-.dot.thinking, .dot.acting { background: var(--accent); animation: pulse 1s infinite alternate; }
-@keyframes pulse { to { opacity: 0.3; } }
+/* Pill: a 52 x 28 liquid glass capsule with the Orb and no text. The window is 64 x 40: room for the shadow. Core colours
+   are the state colours of shell/Orb.qml. */
+.pill { --tint: #8b93a7; --level: 0; position: absolute; left: 6px; top: 4px; width: 52px; height: 28px; padding: 0; border-radius: 14px; overflow: visible;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0.14)), rgba(16, 19, 28, 0.35);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.35), 0 3px 8px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); cursor: pointer; touch-action: none; }
+.pill:hover, .pill:active { background: linear-gradient(to bottom, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0.14)), rgba(16, 19, 28, 0.35); }
+.pill[data-state=listening] { --tint: #ff5a5f; }
+.pill[data-state=working] { --tint: #ffd166; }
+.pill[data-state=done] { --tint: #4ade80; }
+.pill i { position: absolute; left: 50%; top: 50%; border-radius: 50%; pointer-events: none; transition: background-color var(--motion), border-color var(--motion), opacity var(--motion); }
+.pill .glow { width: 36px; height: 14px; margin: -2px 0 0 -18px; border-radius: 50%; background: var(--tint); opacity: 0.22; filter: blur(3px); }
+.pill .core { width: 12px; height: 12px; margin: -6px 0 0 -6px; background: var(--tint); box-shadow: 0 0 6px var(--tint); }
+.pill .core::after { content: ""; position: absolute; left: 2.2px; top: 1.6px; width: 4.2px; height: 4.2px; border-radius: 50%; background: #fff; opacity: 0.6; }
+.pill .ring { width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 1.6px solid var(--tint); opacity: 0; transform: scale(calc(1 + 0.18 * var(--level))); transition: transform 90ms, opacity var(--motion), border-color var(--motion); }
+.pill[data-state=listening] .ring { opacity: calc(0.45 + 0.4 * var(--level)); }
+.pill .arc { width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2.2px solid transparent; border-top-color: var(--tint); opacity: 0; }
+.pill[data-state=working] .arc { opacity: 1; animation: orb-turn 900ms linear infinite; }
+@keyframes orb-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pill[data-state=working] .arc { animation-duration: 3s; } }
 
 /* Cards: panel, settings, peek, first run */
 .card { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--glass); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }

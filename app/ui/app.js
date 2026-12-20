@@ -66,27 +66,45 @@ function applyLineHeight() {
 }
 
 // ---- Pill ----
+// The liquid glass capsule with the Orb and no text (style.css .pill). The core colour is the state: idle, listening (a
+// ring breathes with the mic level), working (an arc turns), done (3 s after a finished request). A click opens the
+// panel; a drag moves the window (the page sends the new position, so a click and a drag both reach the page).
+const DONE_MS = 3000, DRAG_PX = 4;
 function pill() {
-  let partial = '';
-  const ring = h('span', { class: 'ring' });
-  const mic = h('button', { class: 'mic', title: t('pill.toggle'), 'aria-label': t('pill.mic'), on: { click: () => send({ cmd: 'listen', on: 'toggle' }) } }, icon('mic'), ring);
-  const dot = h('span', { class: 'dot' });
-  const text = h('div', { class: 'text', role: 'button', tabindex: '0', on: { click: () => pilot.call('open', 'panel'), keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pilot.call('open', 'panel'); } } } });
-  root.append(h('div', { class: 'pill' }, h('span', { class: 'grip', title: t('pill.drag') }), mic, text, dot, iconButton('gear', t('settings'), () => pilot.call('open', 'settings'))));
+  let finished = false, doneTimer = null;
+  const ring = h('i', { class: 'ring' }), arc = h('i', { class: 'arc' });
+  const el = h('button', { class: 'pill', 'aria-label': 'Pilot' }, h('i', { class: 'glow' }), ring, arc, h('i', { class: 'core' }));
+  root.append(el);
+  const orb = () => (state?.listening ? 'listening' : state && (state.agent !== 'idle' || state.voice === 'transcribing') ? 'working' : finished ? 'done' : 'idle');
   const draw = () => {
-    mic.classList.toggle('on', !!state?.listening);
-    mic.setAttribute('aria-pressed', String(!!state?.listening));
-    dot.className = 'dot ' + (state?.agent ?? '');
-    text.textContent = state?.listening && partial ? partial : placeholder();
-    text.classList.toggle('live', !!(state?.listening && partial));
+    const o = orb();
+    el.dataset.state = o;
+    // The tooltip names the state; "done" and "idle" both read as ready.
+    el.title = !state ? t('status.starting') : o === 'listening' ? t('status.listening') : o === 'working' ? t('status.working') : t('tray.ready');
   };
   listeners.push((ev) => {
-    if (ev.ev === 'partial') partial = ev.text;
-    else if (ev.ev === 'final' || (ev.ev === 'state' && !ev.listening)) partial = '';
-    else if (ev.ev === 'level') { ring.style.opacity = String(Math.min(1, ev.rms * 12)); ring.style.transform = `scale(${1 + Math.min(0.25, ev.rms * 3)})`; }
-    if (ev.ev === 'state') { if (!ev.listening) ring.style.opacity = '0'; microphone(ev.listening); }
+    if (ev.ev === 'level') { const l = Math.min(1, ev.rms * 2.2); el.style.setProperty('--level', l.toFixed(2)); }
+    if (ev.ev === 'state') { if (!ev.listening) el.style.setProperty('--level', '0'); microphone(ev.listening); }
+    if (ev.ev === 'done' && ev.ok === true) { finished = true; clearTimeout(doneTimer); doneTimer = setTimeout(() => { finished = false; draw(); }, DONE_MS); }
     draw();
   });
+  // A press that moves less than DRAG_PX is a click. A bigger move drags the window from where it started.
+  let grab = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    grab = { x: e.screenX, y: e.screenY, wx: window.screenX, wy: window.screenY, moved: false };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!grab) return;
+    const dx = e.screenX - grab.x, dy = e.screenY - grab.y;
+    if (!grab.moved && Math.abs(dx) + Math.abs(dy) < DRAG_PX) return;
+    grab.moved = true;
+    pilot.call('drag', Math.round(grab.wx + dx), Math.round(grab.wy + dy));
+  });
+  el.addEventListener('pointerup', () => { if (!grab) return; const moved = grab.moved; grab = null; if (!moved) pilot.call('open', 'panel'); });
+  el.addEventListener('pointercancel', () => { grab = null; });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pilot.call('open', 'panel'); } });
   draw();
   if (hello.push) { reportMics(); navigator.mediaDevices.addEventListener('devicechange', reportMics); }
 }

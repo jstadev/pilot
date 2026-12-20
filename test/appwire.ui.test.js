@@ -1,7 +1,8 @@
 // The app wiring of the settings, panel and pill pages rendered in Chromium (the real page with a fake window.pilot, as
 // i18n.ui.test.js): Check setup lists each check with its fix, History opens from the settings and the panel, the voice
 // rows call removeModel and sampleVoice (a Pilot Cloud voice has no Remove), Export downloads the settings file without
-// the token, a history clear refills the panel feed, and the pill gives its microphones and records from the chosen one.
+// the token, a history clear refills the panel feed, and the pill gives its microphones and records from the chosen one. The pill is the Orb: no text, the state colour,
+// a click opens the panel, a drag moves the window.
 // Screenshots in dark and light go to PILOT_SHOTS when it is set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -159,7 +160,7 @@ test('app wiring: Check setup, History, voice rows, Export, panel feed after a h
   assert.deepEqual(pErr, []);
 
   // ---- Pill ----
-  const { page: m, errors: mErr } = await open('pill', { width: 360, height: 44 });
+  const { page: m, errors: mErr } = await open('pill', { width: 64, height: 40 });
   await m.waitForFunction(() => window.calls.some((c) => c[0] === 'mics'));
   assert.deepEqual(await calls(m, 'mics'), [['mics', [{ id: 'a'.repeat(64), label: 'USB mic' }]]]);
   // Listening records from the chosen microphone, by its exact id.
@@ -173,5 +174,56 @@ test('app wiring: Check setup, History, voice rows, Export, panel feed after a h
   await m.evaluate(() => window.emit({ ev: 'state', listening: true, agent: 'idle', mode: 'agent', voice: 'ready', peek: false }));
   await m.waitForFunction(() => window.asked);
   assert.equal((await m.evaluate(() => window.asked)).audio.deviceId, undefined);
+
+  // The Orb: a 52 x 28 capsule with no text; the state shows in the core colour and the tooltip.
+  const orb = m.locator('.pill');
+  const box = await orb.boundingBox();
+  assert.deepEqual([box.width, box.height], [52, 28]);
+  assert.equal((await orb.innerText()).trim(), '', 'the pill has no text');
+  assert.equal(await m.locator('.pill button, .pill input, .pill svg').count(), 0, 'no gear, chip or mic button on the pill');
+  const stateOf = () => m.evaluate(() => document.querySelector('.pill').dataset.state);
+  const core = () => m.evaluate(() => getComputedStyle(document.querySelector('.pill .core')).backgroundColor);
+  const send = (ev) => m.evaluate((e) => window.emit(e), ev);
+  const idle = { ev: 'state', listening: false, agent: 'idle', mode: 'agent', voice: 'off', peek: false };
+  await send(idle);
+  assert.equal(await stateOf(), 'idle');
+  await m.waitForFunction(() => getComputedStyle(document.querySelector('.pill .core')).backgroundColor === 'rgb(139, 147, 167)');
+  await send({ ...idle, listening: true, voice: 'ready' });
+  await send({ ev: 'level', rms: 0.3 });
+  assert.equal(await stateOf(), 'listening');
+  assert.equal(await orb.getAttribute('title'), 'Listening');
+  await m.waitForFunction(() => getComputedStyle(document.querySelector('.pill .core')).backgroundColor === 'rgb(255, 90, 95)');
+  assert.ok(Number(await orb.evaluate((el) => el.style.getPropertyValue('--level'))) > 0.5, 'the ring follows the mic level');
+  await send({ ...idle, agent: 'acting' });
+  assert.equal(await stateOf(), 'working');
+  assert.equal(await orb.getAttribute('title'), 'Working');
+  await m.waitForFunction(() => getComputedStyle(document.querySelector('.pill .core')).backgroundColor === 'rgb(255, 209, 102)');
+  await send({ ...idle, agent: 'idle' });
+  await send({ ev: 'done', ok: false, summary: 'The agent did not finish the task.', ms: 5 });
+  assert.equal(await stateOf(), 'idle', 'a failed turn shows no state');
+  await send({ ev: 'done', ok: true, summary: 'Done.', ms: 5 });
+  assert.equal(await stateOf(), 'done');
+  await m.waitForFunction(() => getComputedStyle(document.querySelector('.pill .core')).backgroundColor === 'rgb(74, 222, 128)');
+  await shoot(m, 'pill');
+  await m.waitForFunction(() => document.querySelector('.pill').dataset.state === 'idle', null, { timeout: 6000 });
+
+  // A click opens the panel; the right button does nothing; Enter opens it too; a drag moves the window and opens nothing.
+  const opened = () => m.evaluate(() => window.calls.filter((c) => c[0] === 'open').length);
+  await m.evaluate(() => { window.calls.length = 0; });
+  await orb.click({ button: 'right' });
+  assert.equal(await opened(), 0);
+  await orb.click();
+  assert.deepEqual(await calls(m, 'open'), [['open', 'panel']]);
+  await orb.focus();
+  await m.keyboard.press('Enter');
+  assert.equal(await opened(), 2);
+  await m.evaluate(() => { window.calls.length = 0; });
+  await m.mouse.move(box.x + 26, box.y + 14);
+  await m.mouse.down();
+  await m.mouse.move(box.x + 60, box.y + 20, { steps: 4 });
+  await m.mouse.up();
+  const drags = await calls(m, 'drag');
+  assert.ok(drags.length > 0 && drags.every((c) => c.length === 3 && Number.isInteger(c[1]) && Number.isInteger(c[2])), 'a drag sends whole-number positions');
+  assert.equal(await opened(), 0, 'a drag is not a click');
   assert.deepEqual(mErr, []);
 });
