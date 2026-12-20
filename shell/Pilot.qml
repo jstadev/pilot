@@ -71,12 +71,8 @@ Scope {
   readonly property real lineHeight: settings && settings.lineHeight != null ? settings.lineHeight : 1.6
   readonly property string answerLength: settings && settings.answerLength != null ? settings.answerLength : "short"
   readonly property string theme: settings && settings.theme != null ? settings.theme : "system"
-  // The agent the user signed in to, by the label of its provider ("Claude", "ChatGPT"); "the agent" while unknown.
-  readonly property string agentName: {
-    const list = settingsOptions.provider || []
-    for (const o of list) if (settings && o.value === settings.provider) return o.label
-    return "the agent"
-  }
+  // The name on screen is always Pilot, whatever provider or model runs behind it.
+  readonly property string agentName: "Pilot"
   readonly property string agentTitle: agentName.charAt(0).toUpperCase() + agentName.slice(1)
 
   signal cursor(string desktop, real x, real y, string phase)
