@@ -102,9 +102,41 @@ function fitPopups() {
   win.setBounds({ ...size, ...popupBounds(size.width) });
 }
 
+// The agent cursor has one overlay window per display: "cursor" on the primary display, "cursor-<display id>" on the others.
+const isCursor = (view) => view === 'cursor' || view.startsWith('cursor-');
+const cursorKey = (d) => (d.id === screen.getPrimaryDisplay().id ? 'cursor' : `cursor-${d.id}`);
+const cursorDisplay = (view) => screen.getAllDisplays().find((d) => cursorKey(d) === view) ?? screen.getPrimaryDisplay();
+// The point of a cursor event (desktop pixels, the box around all monitors starts at 0,0) as a point of the screen in DIP.
+// Windows reports physical pixels there; macOS and Linux report points.
+function cursorPoint(ev) {
+  const win = process.platform === 'win32';
+  const rects = screen.getAllDisplays().map((d) => (win ? screen.dipToScreenRect(null, d.bounds) : d.bounds));
+  const p = { x: ev.x + Math.min(...rects.map((r) => r.x)), y: ev.y + Math.min(...rects.map((r) => r.y)) };
+  return win ? screen.screenToDipPoint(p) : p;
+}
+let cursorWatch = false;
+// A cursor event goes to the overlay of the display that holds the point; the other overlays hide.
+function routeCursor(ev) {
+  if (!cursorWatch) {
+    cursorWatch = true;
+    screen.on('display-removed', (e, d) => { windows.get(cursorKey(d))?.destroy(); });
+    screen.on('display-metrics-changed', () => { for (const [view, w] of windows) if (isCursor(view) && !w.isDestroyed()) w.setBounds(cursorDisplay(view).bounds); });
+  }
+  const pt = ev.phase === 'hide' ? null : cursorPoint(ev);
+  const key = cursorKey(screen.getDisplayNearestPoint(pt ?? screen.getCursorScreenPoint()));
+  const want = pt ? key : null;
+  if (pt && !windows.has(key)) { waiting.set(key, []); open(key, { show: false }); }
+  for (const [view, w] of windows) {
+    if (!isCursor(view) || w.isDestroyed()) continue;
+    const out = view === want ? { ...ev, x: pt.x, y: pt.y } : { ...ev, phase: 'hide' };
+    if (waiting.has(view)) waiting.get(view).push(out);
+    else w.webContents.send('ev', out);
+  }
+}
+
 function place(view, opts) {
   const area = screen.getPrimaryDisplay().workArea, saved = prefs.get('pos.' + view);
-  if (view === 'cursor') return screen.getPrimaryDisplay().bounds;
+  if (isCursor(view)) return cursorDisplay(view).bounds;
   if (saved) return { x: saved.x, y: saved.y };
   if (view === 'popups') return popupBounds(opts.width);
   const y = view === 'pill' ? area.y + area.height - opts.height - 14 : Math.round(area.y + (area.height - opts.height) / 2);
@@ -117,11 +149,11 @@ function open(view, { show = true } = {}) {
     if (show) { win.show(); win.focus(); }
     return win;
   }
-  const { clickThrough, fullscreen, ...opts } = VIEWS[view];
+  const { clickThrough, fullscreen, ...opts } = VIEWS[isCursor(view) ? 'cursor' : view];
   if (view === 'popups') Object.assign(opts, popupSize(popupScale()));
   win = new BrowserWindow({
     ...(opts.transparent ? {} : { backgroundColor: solidBg() }),
-    ...opts, ...place(view, opts), ...(fullscreen ? screen.getPrimaryDisplay().bounds : {}), show: false, title: 'Pilot',
+    ...opts, ...place(view, opts), ...(fullscreen ? cursorDisplay(view).bounds : {}), show: false, title: 'Pilot',
     webPreferences: {
       preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false,
       // The pill captures the microphone: it must keep running while it has no focus.
@@ -131,7 +163,7 @@ function open(view, { show = true } = {}) {
   windows.set(view, win);
   if (view === 'panel') win.on('show', () => bridge?.send({ cmd: 'warm' }));
   if (clickThrough) win.setIgnoreMouseEvents(true);
-  if (opts.alwaysOnTop) win.setAlwaysOnTop(true, view === 'cursor' || view === 'popups' ? 'screen-saver' : 'floating');
+  if (opts.alwaysOnTop) win.setAlwaysOnTop(true, isCursor(view) || view === 'popups' ? 'screen-saver' : 'floating');
   // Electron emits 'moved' (the end of a drag) only on macOS and Windows. On Linux 'move' comes many times during a
   // drag: the position is saved MOVE_MS after the last one.
   if (view === 'pill' || view === 'peek') {
@@ -140,7 +172,7 @@ function open(view, { show = true } = {}) {
     win.on(process.platform === 'linux' ? 'move' : 'moved', () => { clearTimeout(timer); timer = setTimeout(save, MOVE_MS); });
   }
   win.on('closed', () => { windows.delete(view); waiting.delete(view); if (view === 'firstrun') signInAsked = false; });
-  win.loadURL(`${UI}?view=${view}`);
+  win.loadURL(`${UI}?view=${isCursor(view) ? 'cursor' : view}`);
   if (show) {
     // A Wayland compositor does not paint a hidden window, so ready-to-show can stay out: the page load shows it too.
     const reveal = () => { if (!win.isDestroyed() && !win.isVisible()) opts.focusable === false ? win.showInactive() : win.show(); };
@@ -164,7 +196,7 @@ function signInNeeded(ev) {
 // The popups and cursor windows load on their first event, not at start (one renderer process each). The events that
 // come before their page asks for hello wait here, so the first popup or cursor move still shows.
 // The popups window shows only the answer of a request: a `done` with ok true and a summary. No action, no failure.
-const LAZY = { popups: (ev) => ev.ev === 'done' && ev.ok === true && !!ev.summary, cursor: (ev) => ev.ev === 'cursor' && ev.desktop === 'user' };
+const LAZY = { popups: (ev) => ev.ev === 'done' && ev.ok === true && !!ev.summary };
 const waiting = new Map(); // view -> events
 // The providers report every failed turn with one plain text (src/providers/common.js STOPPED), so the text cannot say
 // "not signed in". After an agent failure the app asks the provider. The events wait meanwhile and keep their order.
@@ -207,7 +239,8 @@ function dispatch(ev) {
   else if (ev.ev === 'peek') last.peek = ev.path;
   // The core removed the cleared feed lines from its own list first: the cached copy follows it (the panel asks for it).
   else if (ev.ev === 'history_cleared' && daemon) last.log = daemon.log.slice(-LOG_KEEP);
-  toAll('ev', ev);
+  if (ev.ev === 'cursor' && ev.desktop === 'user') routeCursor(ev);
+  else toAll('ev', ev);
   if (ev.ev !== 'level' && ev.ev !== 'state') pillShown(true);
 }
 
@@ -334,7 +367,7 @@ const CALLS = {
   quit: (view) => (view === 'panel' ? (app.quit(), true) : { error: 'Unknown call.' }),
   show: (view, on) => {
     const win = windows.get(view);
-    if (win && (view === 'popups' || view === 'cursor')) on ? win.showInactive() : win.hide();
+    if (win && (view === 'popups' || isCursor(view))) on ? win.showInactive() : win.hide();
     return true;
   },
   loginStatus: (view, provider) => {

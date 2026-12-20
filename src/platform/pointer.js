@@ -1,9 +1,17 @@
-// The user's pointer and focus, on every OS: the agent cursor glides to a target first, an action stops when the user moved the
-// mouse (user input wins), and a click borrows the user's pointer for one moment and gives it and the user's focus back.
+// The user's pointer and focus, on every OS: the agent cursor glides to a target first, and a click borrows the user's pointer
+// for one moment and gives it and the user's focus back. The user's own input never stops an action: the action waits until
+// the user's input pauses (PAUSE_MS), then borrows the pointer for as short a time as it can. No OS gives two pointers, so
+// this is the last method of Pilot, after the web tools and the accessibility actions of src/elements.js.
 // A subclass supplies the OS parts: userPos(), userMove(x, y), active() (id of the user's focused window) and focusAddr(id).
 import { EventEmitter } from 'node:events';
 
-const GLIDE_MS = 300, QUIET_MS = 2000;
+export const GLIDE_MS = 300;
+// The user's input must pause this long before Pilot borrows the pointer.
+export const PAUSE_MS = 350;
+// After this long the wait goes on in silence (no error, no event). After HARD_MS the action goes on anyway: it needs only
+// a short borrow, and a turn must not hang for ever.
+export const WAIT_MS = 20000, HARD_MS = 5 * 60 * 1000;
+const POLL_MS = 50;
 // After an input tool returns, its events still pass the OS input stack: wait this long before the pointer goes back.
 const SETTLE_MS = 20;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,45 +25,44 @@ export class UserPointer extends EventEmitter {
     this.target = null;           // the user's window that the agent last clicked or focused: keys and text go there
     this.away = null;             // ms the user's pointer was away during the last borrowed action
     this.userInputAt = null;      // { kind, at } the user's last own input that an OS input watch reported
+    this.waited = 0;              // ms the last quiet() waited for the user's input to pause
   }
 
-  // The user's own mouse or keyboard input (an OS input watch reports it). The running and the next actions stop.
+  // The user's own mouse or keyboard input (an OS input watch reports it). The next action waits for it to pause.
   userInput({ kind, at = Date.now() }) {
     this.userInputAt = { kind, at };
   }
 
-  // Throw when the user used the mouse or keyboard since `since` or in the last 2 s.
-  checkInput(since = Date.now() - QUIET_MS) {
-    const u = this.userInputAt;
-    if (u && u.at >= since) throw new Error(u.kind === 'keyboard' ? 'The user is using the keyboard' : 'The user is using the mouse');
-  }
-
-  // User input wins: when the cursor is not where Pilot left it and moved in the last 2 s, stop.
-  async guard() {
-    this.checkInput();
-    let pos = await this.userPos();
+  // Wait until the user's input pauses for PAUSE_MS: the mouse stands still, and no input watch reported a key or a
+  // movement. No wait when the pointer is where Pilot left it. Never throws for the user's input. Returns the user's position.
+  async quiet() {
+    const t0 = Date.now();
     const same = (a, b) => a && b && a.x === b.x && a.y === b.y;
-    if (!this.userSet || same(pos, this.userSet)) { this.userSeen = null; return pos; }
-    if (!same(pos, this.userSeen)) this.userSeen = { ...pos, at: Date.now() };
-    while (Date.now() - this.userSeen.at < QUIET_MS) {
-      await sleep(250);
-      const now = await this.userPos();
-      if (!same(now, pos)) { this.userSeen = { ...now, at: Date.now() }; throw new Error('The user is using the mouse'); }
-      pos = now;
+    for (;;) {
+      const now = Date.now();
+      const input = this.userInputAt;
+      let wait = input ? input.at + PAUSE_MS - now : 0;
+      const pos = await this.userPos();
+      if (this.userSet && same(pos, this.userSet)) this.userSeen = null;
+      else {
+        if (!same(pos, this.userSeen)) this.userSeen = { ...pos, at: Date.now() };
+        wait = Math.max(wait, this.userSeen.at + PAUSE_MS - Date.now());
+      }
+      if (wait <= 0 || Date.now() - t0 >= HARD_MS) { this.waited = Date.now() - t0; return pos; }
+      await sleep(Math.min(wait, POLL_MS));
     }
-    return pos;
   }
 
-  // Glide the overlay cursor to x,y, wait for it, make sure the user did not take the mouse meanwhile. Returns the user's position.
-  async glide(x, y, phase = 'move') {
-    const from = await this.guard();
+  // Glide the overlay cursor to x,y, wait for it, wait again when the user took the mouse meanwhile. Returns the user's position.
+  // announced: the caller already moved the overlay cursor and waited GLIDE_MS (a try without the pointer that did not land).
+  async glide(x, y, phase = 'move', announced = false) {
+    await this.quiet();
     this.userUsed = true;
-    this.emit('cursor', { desktop: 'user', x, y, phase: 'move' });
-    const t = Date.now();
-    await sleep(GLIDE_MS);
-    this.checkInput(t);
-    const now = await this.userPos();
-    if (now.x !== from.x || now.y !== from.y) throw new Error('The user is using the mouse');
+    if (!announced) {
+      this.emit('cursor', { desktop: 'user', x, y, phase: 'move' });
+      await sleep(GLIDE_MS);
+    }
+    const now = await this.quiet();
     if (phase !== 'move') this.emit('cursor', { desktop: 'user', x, y, phase });
     return now;
   }
@@ -84,6 +91,8 @@ export class UserPointer extends EventEmitter {
   // act (follow_mouse or the click gave it) is the target. If the user's focus did not come back with the user's pointer, give it
   // back (refocus false keeps it: a right-click menu closes when its window loses focus).
   async borrow(home, x, y, act, { refocus = true } = {}) {
+    // The user may have moved the pointer since the glide: wait for the pause and put it back where it is now.
+    home = await this.quiet().catch(() => home);
     const userWin = await this.active();
     const t = Date.now();
     let hit = null;

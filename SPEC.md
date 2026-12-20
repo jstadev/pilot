@@ -398,3 +398,31 @@ confirmation, memory on or off, days of history, forget items, and the notes per
 focused window. Tool results to the model are capped (text 12,000 characters, tables 150 rows, web 20,000) with a
 note of what was cut. Screenshots to the model have known password fields painted black; when a field is known and
 the paint fails, no image is sent.
+
+## The user keeps the mouse (v7, src/platform, src/elements.js)
+
+No OS has two system pointers. Pilot acts without the user's pointer where the OS allows it, and borrows the pointer only as
+the last step. The user's mouse or keyboard never stops an action and never gives the agent an error. Order of methods, on
+Linux, macOS and Windows:
+
+1. **Web pages**: the `web_*` tools drive Pilot's own Chrome window by CDP (desktop "user"). No pointer, no focus change. A page
+   that is open in the user's normal browser is opened again by URL in Pilot's window; the user signs in there once.
+2. **Native apps, accessibility actions on an element**: `element_act` (press, focus, set_text) through AT-SPI (Linux), AX
+   (macOS) and UI Automation (Windows). `click` first tries the smallest element of the last `elements_list` (not older than
+   8 s) under the point: a press, or the focus for a text field. The window is the one the agent last clicked or focused, else
+   the focused one. macOS also posts a left click to the frontmost app with `CGEventPostToPid` when its window is under the
+   point; Windows posts `WM_LBUTTONDOWN` and `WM_LBUTTONUP` to a classic Win32 control under the point (Button, Edit, list,
+   tree, tab, toolbar, dialog). Each answers "did not land" and the next method runs.
+3. **The real pointer**: the action waits until the user's input pauses for 350 ms (`PAUSE_MS`; Windows and macOS read key and
+   mouse input from the OS watch, Linux reads the pointer position), borrows the pointer for one action, puts the pointer and the
+   focus back where the user has them now. After 20 s the wait goes on in silence; after 5 minutes the action goes anyway. The
+   time of the last borrow is `desk.away` (ms).
+4. **Background work**: on Linux the agent's own desktop (desktop "own", its own seat and cursor) for work the user asks to run
+   in the background. Windows and macOS have no second desktop: "own" is the headless browser and the shell.
+
+Monitors on Windows and macOS (same tool API as Linux: a monitor name, "all", or none for the main screen; points are desktop
+pixels and the box around all monitors starts at 0,0, so a monitor left of the main one still has points from 0,0): the list
+comes from `System.Windows.Forms.Screen` with per-monitor DPI (physical pixels, `scripts/monitors-win.ps1`) and from `NSScreen`
+(points, Retina scale). A capture of one monitor is `CopyFromScreen` of its rectangle (Windows) or `screencapture -R` plus
+`sips` (macOS). One monitor, or a list that cannot be read: the one-screen grab of nut-js, monitor "main". The Electron
+cursor overlay has one window per display; a cursor event goes to the window of the display that holds the point.

@@ -24,6 +24,8 @@ function fakeChild() {
   c.killed = false;
   c.kill = () => { c.killed = true; };
   c.say = (s) => c.stdout.emit('data', s);
+  // The Windows helper answers a posted click ("p x y") with "p 0": no classic control there, the pointer is borrowed.
+  c.on('line', (l) => { if (/^p -?\d+ -?\d+$/.test(l)) queueMicrotask(() => c.say('p 0\r\n')); });
   return c;
 }
 
@@ -51,6 +53,7 @@ function fakeNut() {
     clipboard: { getContent: async () => 'old', setContent: async (t) => { calls.push(`clip ${[...t].length}`); } },
     getWindows: async () => [{ windowHandle: 1, getTitle: async () => 'Editor', getRegion: async () => ({ left: 0, top: 0, width: 800, height: 600 }) }],
     getActiveWindow: async () => ({ windowHandle: 1 }),
+    screen: { width: async () => 1920, height: async () => 1080 },
     Window: class { async focus() { return true; } },
   };
   return { nut, calls };
@@ -169,10 +172,12 @@ test('the user wins on Windows: a user key stops the agent; user mouse input dur
   c.say('i m\n');
   await d.move('user', 20, 20);
   c.say('i k\n');
-  await assert.rejects(d.click('user', 30, 30), /The user is using the keyboard/);
-  assert.ok(!f.calls.includes('click'));
+  const t = Date.now();
+  await d.click('user', 30, 30);
+  assert.ok(Date.now() - t >= 330, 'the click waited for the key input to pause');
+  assert.ok(f.calls.some((x) => x.startsWith('click')), 'and then it went out');
   d.hideCursor();
-  assert.deepEqual(c.lines, ['w1', 'w0']);
+  assert.deepEqual(c.lines, ['w1', 'p 30 30', 'w0']);
   // After the turn the user's input is no longer watched.
   c.say('i k\n');
   d.close();
@@ -193,8 +198,10 @@ test('the user wins on macOS: the watch ignores Pilot\'s own posting; user input
   // The user's input after the grace: the next action of the agent does not go out.
   await new Promise((r) => setTimeout(r, 320));
   c.say('i\n');
-  await assert.rejects(d.type('user', 'abc'), /The user is using the mouse/);
-  assert.ok(!f.calls.some((x) => x.startsWith('type')));
+  const t = Date.now();
+  await d.type('user', 'abc');
+  assert.ok(Date.now() - t >= 330, 'the typing waited for the input to pause');
+  assert.ok(f.calls.some((x) => x.startsWith('type')));
   d.hideCursor();
   assert.equal(helper.mac, null);
   assert.ok(c.killed);

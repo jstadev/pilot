@@ -82,22 +82,44 @@ test('user desktop: glide event, then hyprctl move and ydotool click', async () 
   assert.equal(cursor.at(-1).phase, 'hide');
 });
 
-test('user input wins: a moving cursor stops the action', async () => {
-  // Pilot left the cursor at 500,400; the user moves it while Pilot checks.
-  const pc = fakePc([[10, 10], [20, 20], [30, 30]]);
-  const desk = new Desk({ runtime: tmp(), exec: pc.exec });
+test('the user moving the mouse delays the click until the input pauses, and never fails it', async () => {
+  // Pilot left the cursor at 500,400; the user drags it around for about 400 ms, then stops at 30,30.
+  const t0 = Date.now();
+  const calls = [];
+  let moveEnd = 0;
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args].join(' '));
+    if (cmd === 'hyprctl' && args[0] === 'cursorpos') {
+      const t = Date.now() - t0;
+      if (t < 400) { moveEnd = t; return `${10 + Math.round(t / 5)}, ${10 + Math.round(t / 7)}\n`; }
+      return '90, 67\n';
+    }
+    if (cmd === 'hyprctl' && args[0] === 'monitors') return JSON.stringify([{ name: 'HDMI-A-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, transform: 0 }]);
+    return '';
+  };
+  const desk = new Desk({ runtime: tmp(), exec });
   desk.userSet = { x: 500, y: 400 };
-  await assert.rejects(desk.click('user', 600, 300), /The user is using the mouse/);
-  assert.ok(!pc.calls.some((c) => c.startsWith('ydotool')), 'no click happened');
+  await desk.click('user', 600, 300);
+  const clickAt = calls.findIndex((c) => c.startsWith('ydotool'));
+  assert.ok(clickAt > 0, 'the click happened');
+  assert.ok(Date.now() - t0 >= moveEnd + 350, 'the click came after a 350 ms pause');
+  // The pointer went back to where the user left it (90,67), not to the old spot.
+  assert.ok(calls.at(-1).includes('cursor.move({x=90,y=67})') || calls.some((c) => c.includes('cursor.move({x=90,y=67})')), calls.join('\n'));
+  assert.ok(desk.away >= 0 && desk.away < 500, `borrowed for ${desk.away} ms`);
 });
 
-test('a cursor the user left alone for 2 s does not block', async () => {
-  const pc = fakePc([[42, 42]]);
+test('a cursor where Pilot left it needs no wait; one the user left alone for 350 ms needs none either', async () => {
+  const pc = fakePc([[500, 400]]);
   const desk = new Desk({ runtime: tmp(), exec: pc.exec });
   desk.userSet = { x: 500, y: 400 };
-  desk.userSeen = { x: 42, y: 42, at: Date.now() - 2500 };
-  await desk.move('user', 700, 300);
-  assert.deepEqual(desk.userSet, { x: 700, y: 300 });
+  await desk.quiet();
+  assert.ok(desk.waited < 100, `waited ${desk.waited} ms`);
+  const still = fakePc([[42, 42]]);
+  const d2 = new Desk({ runtime: tmp(), exec: still.exec });
+  d2.userSet = { x: 500, y: 400 };
+  d2.userSeen = { x: 42, y: 42, at: Date.now() - 2500 };
+  await d2.move('user', 700, 300);
+  assert.deepEqual(d2.userSet, { x: 700, y: 300 });
 });
 
 test('peek writes two alternating 0600 frames and stops its timer when off', async () => {

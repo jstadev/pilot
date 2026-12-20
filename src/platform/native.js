@@ -1,12 +1,13 @@
 // NativeDesk: the user's desktop on Windows and macOS through native input (nut-js). Same API and the same rule as
 // the Linux Desk: the agent cursor glides first, a click borrows the user's pointer for one moment and gives it and the user's focus
-// back, an action stops when the user moves the mouse. There is no second desktop: "own" work runs in the agent's own
+// back, an action waits while the user moves the mouse. There is no second desktop: "own" work runs in the agent's own
 // headless browser (src/web.js) and the shell.
 import { spawn } from 'node:child_process';
-import { keyArgs, run } from '../desk.js';
+import { describeMonitors, keyArgs, layoutOf, run } from '../desk.js';
 import { typeText } from '../type.js';
 import { AUTOMATION_URL, MAC_SCREEN, OsHelper } from './input.js';
-import { UserPointer, sleep } from './pointer.js';
+import { captureRect, readMonitors } from './monitors.js';
+import { GLIDE_MS, UserPointer, sleep } from './pointer.js';
 
 export const DESKTOPS = ['own', 'user'];
 // Longer text goes through the clipboard: typing it key by key takes seconds and a focus change would split it.
@@ -19,6 +20,8 @@ const FOCUS_MS = 60;
 const RUN = 24;
 // The most keys one backspace call sends (the longest text dictation types).
 export const BACKSPACE_MAX = 8000;
+// The monitor list is read again after this long: a monitor can come, go or change its scale.
+const LAYOUT_MS = 10000;
 const NO_OWN = 'This computer has no second desktop for you. Use desktop "user" for the user screen, or the web tools with desktop "own" for your own browser.';
 
 // Wtype key names (from keyArgs) -> nut-js Key names.
@@ -87,9 +90,19 @@ export class NativeDesk extends UserPointer {
     this.osh.on('stopped', () => this.listenerCount('error') && this.emit('error', 'Pilot cannot watch your keyboard now, so only a mouse move stops the agent.'));
     this.lib = nut ? Promise.resolve(nut) : null;
     this.granted = new Set();
+    this.main = 'auto';           // setting mainScreen: a monitor name, or "auto" (the primary monitor)
+    this.origin = { x: 0, y: 0 }; // the top-left corner of the box around all monitors, in the native pixels of the mouse
+    this.raw = [];                // the monitors in native pixels
+    this.known = [];              // the monitors in the agent's pixels (the box starts at 0,0)
+    this.layoutAt = 0;
+    this.layoutRead = null;
   }
 
   get ownUp() { return false; }
+
+  get mainScreen() { return this.main; }
+  // A new main screen applies to the next tool call: the monitor list is read again.
+  set mainScreen(v) { this.main = v; this.layoutAt = 0; }
 
   // nut-js loads its native module on first use, so the daemon starts without it.
   nut() {
@@ -132,39 +145,83 @@ export class NativeDesk extends UserPointer {
     this.granted.add(kind);
   }
 
-  // Read each time: the display or its scale can change at any moment.
-  async size(desktop) {
-    this.check(desktop);
-    const n = await this.nut();
-    return { w: await n.screen.width(), h: await n.screen.height() };
+  // The monitors, read again after LAYOUT_MS. Without a list from the OS the one screen of nut-js is the only monitor "main".
+  // The agent's points start at the top-left corner of the box around all monitors (as on Linux), so a monitor left of or
+  // above the main one still has points from 0,0: native = agent + origin.
+  layout() {
+    if (Date.now() - this.layoutAt < LAYOUT_MS && this.known.length) return Promise.resolve(this.box);
+    this.layoutRead ??= (async () => {
+      let mons = await readMonitors(this.os, this.exec);
+      if (!mons) {
+        const n = await this.nut();
+        mons = [{ name: 'main', x: 0, y: 0, w: await n.screen.width(), h: await n.screen.height(), scale: 1, primary: true }];
+      }
+      const box = layoutOf(mons);
+      const named = (n) => (n && n !== 'auto' ? mons.find((m) => m.name === n) : null);
+      const main = (named(this.main) ?? mons.find((m) => m.primary) ?? mons[0]).name;
+      this.raw = mons;
+      this.box = box;
+      this.origin = { x: box.x, y: box.y };
+      this.known = mons.map((m) => ({ name: m.name, x: m.x - box.x, y: m.y - box.y, w: m.w, h: m.h, scale: m.scale, main: m.name === main }));
+      this.layoutAt = Date.now();
+      return box;
+    })().finally(() => { this.layoutRead = null; });
+    return this.layoutRead;
   }
 
-  // The one screen nut-js grabs, as the monitor list of the tools. Another monitor name is an error with the real name.
+  // Size of the whole desktop (all monitors): the space of screenshots and of the agent's points.
+  async size(desktop) {
+    this.check(desktop);
+    const { w, h } = await this.layout();
+    return { w, h };
+  }
+
   async monitors(desktop) {
-    const { w, h } = await this.size(desktop);
-    this.known = [{ name: 'main', x: 0, y: 0, w, h, scale: 1, main: true }];
+    this.check(desktop);
+    await this.layout();
     return this.known;
   }
 
-  monitorSummary() { return this.known?.length ? `main ${this.known[0].w}x${this.known[0].h} at 0,0 (main)` : ''; }
+  monitorSummary() { return this.known.length ? describeMonitors(this.known) : ''; }
 
+  // The part of the desktop a capture covers: a monitor by name, "all" (the whole box) or "main"; the same names as Linux.
+  // { name, x, y, w, h } in the agent's pixels. Throws with the monitor names when the name is not known.
   async region(desktop, monitor) {
-    const [m] = await this.monitors(desktop);
-    if (monitor !== undefined && monitor !== null && !['main', 'all'].includes(monitor)) throw new Error(`No monitor named "${monitor}". Monitors: main ${m.w}x${m.h}.`);
-    return { ...m, name: monitor === 'all' ? 'all' : m.name };
+    const list = await this.monitors(desktop);
+    if (monitor === 'all') { const { w, h } = this.box; return { name: 'all', x: 0, y: 0, w, h }; }
+    const r = monitor === undefined || monitor === null || monitor === 'main' ? list.find((m) => m.main) : list.find((m) => m.name === monitor);
+    if (!r) throw new Error(`No monitor named "${monitor}". Monitors: ${describeMonitors(list)}.`);
+    return { name: r.name, x: r.x, y: r.y, w: r.w, h: r.h };
   }
 
-  // JPEG of the user's screen at the size of size() times scale (a HiDPI grab has more pixels than points). monitor: only
-  // the one screen exists here, so "main" and "all" are the same.
+  // JPEG of the user's screen at the size of size() times scale (a HiDPI grab has more pixels than points). monitor: a name,
+  // "all" or "main"; none = the whole desktop. One monitor: one nut-js grab. Several: a capture of the rectangle by the OS.
   async screenshot(desktop, { scale = 1, quality = 80, monitor } = {}) {
     this.check(desktop);
-    if (monitor !== undefined) await this.region(desktop, monitor);
     await this.access('screen');
+    const r = monitor === undefined ? { name: 'all', x: 0, y: 0, ...(await this.size(desktop)) } : await this.region(desktop, monitor);
+    if (this.raw.length > 1) return this.capture(r, scale, quality);
     const n = await this.nut();
-    const s = await this.size(desktop);
     const img = n.imageToJimp(await n.screen.grab());
-    img.resize(Math.round(s.w * scale), Math.round(s.h * scale)).quality(quality);
+    img.resize(Math.round(r.w * scale), Math.round(r.h * scale)).quality(quality);
     return img.getBufferAsync('image/jpeg');
+  }
+
+  capture(r, scale, quality) {
+    const rect = { x: r.x + this.origin.x, y: r.y + this.origin.y, w: r.w, h: r.h };
+    return captureRect(this.os, this.exec, rect, { outW: Math.max(1, Math.round(r.w * scale)), outH: Math.max(1, Math.round(r.h * scale)), quality });
+  }
+
+  // The gray thumbnail of src/screen.js for one monitor of several: a small capture, decoded. null for one monitor (nut-js grabs it).
+  async thumbPixels(desktop, monitor) {
+    this.check(desktop);
+    await this.access('screen');
+    const r = await this.region(desktop, monitor);
+    if (this.raw.length <= 1) return null;
+    const jpg = await this.capture(r, Math.min(1, 320 / r.w), 60);
+    const { default: jpeg } = await import('jpeg-js');
+    const img = jpeg.decode(jpg, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 64 });
+    return { data: img.data, w: img.width, h: img.height, ch: 4 };
   }
 
   async findText(desktop) {
@@ -175,13 +232,15 @@ export class NativeDesk extends UserPointer {
   // ---- the user's pointer and windows (the OS parts of UserPointer) ----
 
   async userPos() {
+    await this.layout();
     const p = await (await this.nut()).mouse.getPosition();
-    return { x: Math.round(p.x), y: Math.round(p.y) };
+    return { x: Math.round(p.x) - this.origin.x, y: Math.round(p.y) - this.origin.y };
   }
 
   async userMove(x, y) {
+    await this.layout();
     const n = await this.nut();
-    await this.osh.post(() => n.mouse.setPosition(new n.Point(Math.round(x), Math.round(y))));
+    await this.osh.post(() => n.mouse.setPosition(new n.Point(Math.round(x) + this.origin.x, Math.round(y) + this.origin.y)));
     this.userSet = { x: Math.round(x), y: Math.round(y) };
   }
 
@@ -200,13 +259,14 @@ export class NativeDesk extends UserPointer {
   async windows(desktop) {
     this.check(desktop);
     await this.access('input');
+    await this.layout();
     const n = await this.nut();
     const [list, act] = await Promise.all([n.getWindows(), this.active()]);
     const out = [];
     for (const w of list) {
       const [title, r] = await Promise.all([w.getTitle().catch(() => ''), w.getRegion().catch(() => null)]);
       if (!title || !r || r.width <= 0 || r.height <= 0) continue;
-      out.push({ id: w.windowHandle, app: '', title, focused: w.windowHandle === act, x: r.left, y: r.top, w: r.width, h: r.height });
+      out.push({ id: w.windowHandle, app: '', title, focused: w.windowHandle === act, x: r.left - this.origin.x, y: r.top - this.origin.y, w: r.width, h: r.height });
     }
     return out;
   }
@@ -256,7 +316,20 @@ export class NativeDesk extends UserPointer {
     const b = { left: n.Button.LEFT, middle: n.Button.MIDDLE, right: n.Button.RIGHT }[button];
     if (b === undefined) throw new Error(`Bad button: ${button}`);
     await this.access('input');
-    const home = await this.glide(x, y, 'click');
+    // First without the pointer: the user keeps the mouse. The overlay cursor glides, then the click is posted to the window.
+    if (button === 'left' && !double) {
+      await this.layout();
+      this.osh.watch(true);
+      this.userUsed = true;
+      this.emit('cursor', { desktop: 'user', x, y, phase: 'move' });
+      await sleep(GLIDE_MS);
+      if (await this.osh.postClick(Math.round(x) + this.origin.x, Math.round(y) + this.origin.y)) {
+        this.emit('cursor', { desktop: 'user', x, y, phase: 'click' });
+        this.away = 0;
+        return;
+      }
+    }
+    const home = await this.glide(x, y, 'click', button === 'left' && !double);
     await this.borrow(home, x, y, () => this.osh.post(() => (double ? n.mouse.doubleClick(b) : n.mouse.click(b))), { refocus: button !== 'right' });
   }
 
@@ -357,17 +430,17 @@ export class NativeDesk extends UserPointer {
   // outside the 16-bit plane (an emoji is two UTF-16 units, a Unicode key event carries one) go by the clipboard,
   // unless the user's clipboard holds more than plain text: then they go by keys too.
   // Line breaks and tabs are the Enter and Tab keys: apps ignore them as Unicode events (freefall act/windows.py).
-  // The user's own input stops the typing between runs (Windows; macOS cannot tell the user's input from Pilot's while it types).
+  // The user's own input pauses the typing between runs until it stops for a moment (Windows; macOS cannot tell the user's input
+  // from Pilot's while it types).
   async write(text) {
     const t = text.replace(/\r\n?/g, '\n');
     // A clipboard with more than plain text (an image, HTML, files) cannot come back whole: it stays untouched.
     if ((t.length >= PASTE_AT || /[\u{10000}-\u{10FFFF}]/u.test(t)) && !(await this.osh.clipboardRich())) return this.paste(t);
     await this.access('input');
     const n = await this.nut();
-    const start = Date.now();
     for (const part of t.split(/([\n\t])/)) {
       for (let i = 0; i < part.length; i += RUN) {
-        this.checkInput(start);
+        await this.quiet();
         const chunk = part.slice(i, i + RUN);
         await this.osh.post(() => n.keyboard.type(chunk === '\n' ? n.Key.Enter : chunk === '\t' ? n.Key.Tab : chunk));
       }

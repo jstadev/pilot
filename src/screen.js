@@ -105,11 +105,14 @@ export class Screen {
   }
 
   // The pixels the gate reads. Linux: grim grabs a PPM already shrunk to about twice the thumbnail. Windows and
-  // macOS: one nut-js grab (its raw BGRA buffer).
-  async pixels(desktop, size, geo) {
+  // macOS: one nut-js grab (its raw BGRA buffer), or a small capture of one monitor when there are several.
+  async pixels(desktop, size, geo, monitor) {
     const d = this.desk;
     if (typeof d.nut === 'function') {
       d.check(desktop);
+      // Several monitors: a small capture of the one that is asked for. One monitor: the nut-js grab below.
+      const part = await d.thumbPixels?.(desktop, monitor);
+      if (part) return part;
       await d.access?.('screen');
       const img = await (await d.nut()).screen.grab();
       return { data: img.data, w: img.width, h: img.height, ch: img.channels ?? 4 };
@@ -126,7 +129,7 @@ export class Screen {
     const size = reg ? { w: reg.w, h: reg.h, x: reg.x, y: reg.y, monitor: reg.name } : await this.desk.size(desktop);
     const key = reg ? `${desktop}/${reg.name}` : desktop;
     const t = this.now();
-    const thumb = thumbnail(await this.pixels(desktop, size, reg?.geo));
+    const thumb = thumbnail(await this.pixels(desktop, size, reg?.geo, reg?.name));
     const gate = (this.gates[key] ??= new ChangeGate());
     const before = { last: gate.last, lastKept: gate.lastKept };
     const { keep, changed, score } = gate.check(thumb, t);

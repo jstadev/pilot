@@ -27,6 +27,11 @@ const ROLE_ALIAS = {
   'tree item': 'tree item', 'data item': 'cell', 'table cell': 'cell', 'spin button': 'spin button', slider: 'slider',
   'disclosure triangle': 'button', 'split button': 'button', 'menu button': 'button',
 };
+// A table older than this does not guide a pixel click (the window may have changed).
+const FRESH_MS = 8000;
+// macOS gives no action names: these roles take a press.
+const PRESS_ROLES = new Set(['button', 'toggle button', 'radio button', 'check box', 'menu item', 'tab', 'link', 'combo box']);
+const FOCUS_ROLES = new Set(['text field', 'text area']);
 const ACTIONABLE = new Set(['button', 'toggle button', 'radio button', 'check box', 'text field', 'text area', 'menu item',
   'combo box', 'tab', 'link', 'list item', 'tree item', 'cell', 'spin button', 'slider']);
 
@@ -75,6 +80,7 @@ export function parseList(stdout, { origin = null, max = MAX_ELEMENTS, os } = {}
     const [x, y, w, h] = [int(e.x), int(e.y), int(e.w), int(e.h)];
     el.bounds = x !== null && y !== null && w > 0 && h > 0 ? { x: x + (origin?.x ?? 0), y: y + (origin?.y ?? 0), w, h } : null;
     const actions = Array.isArray(e.actions) ? e.actions.filter((a) => typeof a === 'string') : [];
+    el.actions = actions.slice(0, 8).map((a) => a.slice(0, 40));
     el.actionable = ACTIONABLE.has(role) || e.editable === true || actions.length > 0;
     if (!el.actionable && !el.name && el.value === undefined) continue;
     out.push(el);
@@ -179,7 +185,8 @@ export class Elements {
   async target(desktop) {
     this.desk.check(desktop);
     if (this.os === 'win32') {
-      const hwnd = await this.desk.active?.();
+      // The window that Pilot last clicked or focused works even when the user moved on to another one.
+      const hwnd = Number.isSafeInteger(this.desk.target) ? this.desk.target : await this.desk.active?.();
       return { args: Number.isSafeInteger(hwnd) && hwnd > 0 ? { hwnd } : {}, origin: null };
     }
     if (this.os === 'darwin') return { args: { exclude: this.pid }, origin: null };
@@ -195,7 +202,12 @@ export class Elements {
       }
       throw new Error('No window has the focus on that desktop.');
     }
-    const w = JSON.parse(await this.desk.hypr('activewindow', '-j'));
+    // The window that Pilot last clicked or focused (the user may work in another one); else the focused one.
+    let w = null;
+    if (this.desk.target) {
+      try { w = JSON.parse(await this.desk.hypr('clients', '-j')).find((c) => c.address === this.desk.target) ?? null; } catch { w = null; }
+    }
+    w ??= JSON.parse(await this.desk.hypr('activewindow', '-j'));
     if (!Number.isInteger(w?.pid) || !Array.isArray(w.at)) throw new Error('No window has the focus on your screen.');
     return { args: { pid: w.pid }, origin: { x: w.at[0], y: w.at[1] } };
   }
@@ -208,12 +220,33 @@ export class Elements {
     const table = parseList(out, { origin, max, os: this.os });
     table.ms = Math.round(performance.now() - t0);
     table.args = args;
+    table.at = Date.now();
     this.tables[desktop] = table;
     return role || name ? { ...table, elements: find(table.elements, { role, name }) } : table;
   }
 
   get(desktop, n) {
     return this.tables[desktop]?.elements.find((e) => e.n === n) ?? null;
+  }
+
+  // A click at x,y without the pointer: the smallest element of the last list under the point that takes a press (or a text
+  // field, which takes the focus). Returns the element, or null when none fits, the list is old or the app refuses: then the
+  // caller clicks with the pointer. Never throws.
+  async pressAt(desktop, x, y) {
+    const t = this.tables[desktop];
+    if (!t || Date.now() - (t.at ?? 0) > FRESH_MS) return null;
+    const area = (e) => e.bounds.w * e.bounds.h;
+    const hit = t.elements.filter((e) => e.enabled && !e.password && e.bounds && x >= e.bounds.x && x < e.bounds.x + e.bounds.w
+      && y >= e.bounds.y && y < e.bounds.y + e.bounds.h
+      && (e.actions?.length > 0 || (this.os === 'darwin' && PRESS_ROLES.has(e.role)) || FOCUS_ROLES.has(e.role)))
+      .sort((a, b) => area(a) - area(b))[0];
+    if (!hit) return null;
+    try {
+      await this.act(desktop, hit.n, hit.actions?.length > 0 || PRESS_ROLES.has(hit.role) ? 'press' : 'focus');
+      return hit;
+    } catch {
+      return null;
+    }
   }
 
   // Act on element n of the last list. The script finds it again by its path and checks its role and name first, so

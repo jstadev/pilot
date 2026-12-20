@@ -194,11 +194,16 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text((await desk.monitors(d)).map((m) => `${m.name}\t${m.w}x${m.h}\tat=${m.x},${m.y}${m.scale !== 1 ? `\tscale=${m.scale}` : ''}${m.main ? '\tmain' : ''}`).join('\n'));
       })),
 
-    tool('click', 'Click a screen point.',
+    tool('click', 'Click a screen point of a non-browser app. For a web page use web_click. A pressable element under the point gets its accessibility press, with no mouse.',
       { desktop, x: coord, y: coord, button: z.enum(['left', 'right', 'middle']).default('left'), double: z.boolean().default(false) },
       act('click', (a) => `${a.double ? 'Double-click' : a.button === 'left' ? 'Click' : `${a.button[0].toUpperCase()}${a.button.slice(1)}-click`}${where(a.desktop)}`,
         async (a) => {
           await inside(a.desktop, [a.x, a.y]);
+          // First the accessibility action of the element under the point: no pointer, so the user keeps the mouse.
+          if (a.desktop === 'user' && a.button === 'left' && !a.double) {
+            const e = await elementsFor(desk).pressAt(a.desktop, a.x, a.y);
+            if (e) return text(`Pressed ${e.role}${e.name ? ` "${e.name.slice(0, 60)}"` : ''} at ${a.x},${a.y} with no pointer.`);
+          }
           await desk.click(a.desktop, a.x, a.y, { button: a.button, double: a.double });
           return text(`Clicked at ${a.x},${a.y}.`);
         })),
@@ -219,7 +224,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text('Dragged.');
       })),
 
-    tool('type_text', 'Type in the focused window. Use key for Return.',
+    tool('type_text', 'Type in a non-browser app. For a web page use web_type. In a native app element_act set_text needs no keyboard. Use key for Return.',
       { desktop, text: z.string().min(1).max(4000) },
       act('type_text', (a) => `Type ${a.text.length} characters${where(a.desktop)}`, async (a) => {
         await desk.type(a.desktop, a.text);
@@ -280,7 +285,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text(`Waited ${a.ms} ms.`);
       })),
 
-    tool('web_open', 'Open URL. Return title, URL and snapshot with refs.',
+    tool('web_open', 'Open URL in Pilot\'s own Chrome window (no mouse, no keyboard) and return title, URL and snapshot with refs. Use it for any page, also one open in the user\'s browser.',
       { url: z.string().min(1).max(4000), desktop: webDesktop, newTab: z.boolean().default(false) },
       act('web_open', (a) => `Open ${new URL(checkUrl(a.url)).hostname}${where(a.desktop)}`, async (a) => webText(await web.open(a.desktop, checkUrl(a.url), { newTab: a.newTab })))),
 
@@ -288,7 +293,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
       { desktop: webDesktop },
       act('web_snapshot', (a) => `Read the page${where(a.desktop)}`, async (a) => webText(await web.snapshot(a.desktop)))),
 
-    tool('web_click', 'Click ref and return snapshot.',
+    tool('web_click', 'Click ref in Pilot\'s Chrome window with no mouse, and return snapshot. Use it instead of click for web pages.',
       { ref, desktop: webDesktop },
       // The label names the element the safety check read, never the internal ref.
       act('web_click', (a, ctx) => `Click ${clickName(ctx.target)} in Chrome${where(a.desktop)}`, async (a) => webText(await web.click(a.desktop, a.ref)))),
@@ -331,9 +336,10 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
 // One Elements and one Screen per desk: the last element table and the last frame belong to that desk.
 const elementsOf = new WeakMap(), screensOf = new WeakMap();
 const once = (map, desk, make) => map.get(desk) ?? map.set(desk, make()).get(desk);
+const elementsFor = (desk) => once(elementsOf, desk, () => new Elements({ desk }));
 
 function elementTools({ desk, desktop, monitor, act, where, web }) {
-  const els = () => once(elementsOf, desk, () => new Elements({ desk }));
+  const els = () => elementsFor(desk);
   const label = (a) => {
     const e = elementsOf.get(desk)?.get(a.desktop, a.id);
     const what = e ? `${e.role}${e.name ? ` "${e.name.slice(0, 40)}"` : ''}` : `element #${a.id}`;
@@ -345,14 +351,14 @@ function elementTools({ desk, desktop, monitor, act, where, web }) {
     return text(`${a.action === 'press' ? 'Pressed' : a.action === 'focus' ? 'Focused' : 'Set the text of'} #${a.id} ${e.role}${e.name ? ` "${e.name.slice(0, 60)}"` : ''}.`);
   });
   return [
-    tool('elements_list', 'Elements of the focused window: #id role "name" = value @centre. Faster and surer than a screenshot.',
+    tool('elements_list', 'Elements of the window you last clicked or focused (else the focused one): #id role "name" = value @centre. Faster and surer than a screenshot, and needs no mouse.',
       { desktop, role: z.string().min(1).max(40).optional(), name: z.string().min(1).max(200).optional() },
       act('elements_list', (a) => `Read the window${where(a.desktop)}`, async (a) => {
         const t = await els().list(a.desktop, { role: a.role, name: a.name });
         return text(capRows(formatTable(t), LIMITS.rows, 1));
       })),
 
-    tool('element_act', 'Press, focus or set the text of an element by its #id from elements_list.',
+    tool('element_act', 'Press, focus or set the text of an element by its #id from elements_list. It uses the app accessibility actions: no mouse, no keyboard, no focus change.',
       { desktop, id: z.number().int().min(1).max(1000), action: z.enum(ACTIONS), text: z.string().max(4000).optional() },
       actTool),
 

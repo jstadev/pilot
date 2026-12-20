@@ -52,8 +52,21 @@ const MAC_WATCH = 'ObjC.import("CoreGraphics"); ObjC.import("Foundation");'
   + ' let prev = $.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF);'
   + ' while (true) { delay(0.05); const s = $.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF); if (s < prev) out.writeData(line); prev = s; }';
 
-// Windows: one PowerShell process, commands on stdin ("f" focused window, "c" clipboard check, "w1"/"w0" watch on/off).
-// Replies "f <json>", "c 1" (more than plain text, or the clipboard is busy) or "c 0",
+// "Free" click, macOS: a left click posted to the process under the point (CGEventPostToPid), so the visible pointer stays where
+// the user has it. It goes only when the topmost window under the point belongs to the frontmost app; else the answer is
+// {ok:false} and the caller borrows the pointer. argv: x, y in global points (top-left origin).
+const MAC_POST = 'ObjC.import("AppKit"); ObjC.import("CoreGraphics"); function run(argv) {'
+  + ' const x = Number(argv[0]), y = Number(argv[1]); const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;'
+  + ' if (!front || !(x === x) || !(y === y)) return JSON.stringify({ ok: false });'
+  + ' const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))) || [];'
+  + ' const w = list.find((v) => v.kCGWindowLayer === 0 && v.kCGWindowBounds && x >= v.kCGWindowBounds.X && x < v.kCGWindowBounds.X + v.kCGWindowBounds.Width'
+  + ' && y >= v.kCGWindowBounds.Y && y < v.kCGWindowBounds.Y + v.kCGWindowBounds.Height);'
+  + ' if (!w || w.kCGWindowOwnerPID !== front.processIdentifier) return JSON.stringify({ ok: false });'
+  + ' for (const t of [1, 2]) $.CGEventPostToPid(front.processIdentifier, $.CGEventCreateMouseEvent(null, t, $.CGPointMake(x, y), 0));'
+  + ' return JSON.stringify({ ok: true }); }';
+
+// Windows: one PowerShell process, commands on stdin ("f" focused window, "c" clipboard check, "w1"/"w0" watch on/off,
+// "p x y" a posted click). Replies "f <json>", "c 1" (more than plain text, or the clipboard is busy) or "c 0", "p 1" or "p 0",
 // and "i k" or "i m" for the user's key or mouse input. Low-level hooks see the injected flag, so Pilot's own SendInput never
 // counts. JSON is ASCII only (\u escapes), so the console code page cannot break it.
 const WIN_CS = String.raw`
@@ -71,6 +84,12 @@ public static class PilotWin {
   [DllImport("user32.dll")] static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+  [StructLayout(LayoutKind.Sequential)] struct PT { public int x; public int y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref PT p);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
   [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
   [DllImport("user32.dll")] static extern bool CloseClipboard();
   [DllImport("user32.dll")] static extern uint EnumClipboardFormats(uint f);
@@ -94,6 +113,22 @@ public static class PilotWin {
     if (!OpenClipboard(IntPtr.Zero)) return "1";
     try { for (uint f = EnumClipboardFormats(0); f != 0; f = EnumClipboardFormats(f)) if (f != 1 && f != 7 && f != 13 && f != 16) return "1"; return "0"; }
     finally { CloseClipboard(); }
+  }
+  // Physical pixels for every call that takes a point.
+  public static void Aware() { try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {} }
+  // Classic Win32 controls take WM_LBUTTONDOWN and WM_LBUTTONUP from any process, with no pointer and no focus. Other windows
+  // (browsers, Electron, UWP) read the real input, so they get "0" and the caller borrows the pointer.
+  static readonly string[] Classic = { "Button", "Edit", "Static", "ListBox", "ComboBox", "ComboLBox", "SysListView32", "SysTreeView32", "SysTabControl32", "ToolbarWindow32", "msctls_trackbar32", "ScrollBar", "#32770" };
+  public static string PostClick(int x, int y) {
+    IntPtr h = WindowFromPoint(new PT { x = x, y = y });
+    if (h == IntPtr.Zero) return "0";
+    var sb = new StringBuilder(256); GetClassNameW(h, sb, 256);
+    if (Array.IndexOf(Classic, sb.ToString()) < 0) return "0";
+    PT c = new PT { x = x, y = y };
+    if (!ScreenToClient(h, ref c)) return "0";
+    IntPtr l = (IntPtr)(((c.y & 0xFFFF) << 16) | (c.x & 0xFFFF));
+    PostMessage(h, 0x201, (IntPtr)1, l); PostMessage(h, 0x202, IntPtr.Zero, l);
+    return "1";
   }
   public static void Say(string s) { lock (outLock) { Console.Out.Write(s + "\n"); Console.Out.Flush(); } }
   static void Seen(ref long last, string kind) { long now = Environment.TickCount; if (now - last > 100) { last = now; Say("i " + kind); } }
@@ -128,8 +163,10 @@ const WIN_SCRIPT = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 ${WIN_CS}
 '@
+[PilotWin]::Aware()
 while ($null -ne ($l = [Console]::In.ReadLine())) {
-  if ($l -eq 'f') { [PilotWin]::Say('f ' + [PilotWin]::Focused()) }
+  if ($l -match '^p (-?\d{1,6}) (-?\d{1,6})$') { [PilotWin]::Say('p ' + [PilotWin]::PostClick([int]$Matches[1], [int]$Matches[2])) }
+  elseif ($l -eq 'f') { [PilotWin]::Say('f ' + [PilotWin]::Focused()) }
   elseif ($l -eq 'c') { [PilotWin]::Say('c ' + [PilotWin]::Rich()) }
   elseif ($l -eq 'w1') { [PilotWin]::Watch($true) }
   elseif ($l -eq 'w0') { [PilotWin]::Watch($false) }
@@ -137,7 +174,7 @@ while ($null -ne ($l = [Console]::In.ReadLine())) {
 // -EncodedCommand (UTF-16LE base64): no quoting of the script by the Windows command line.
 export const WIN_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(WIN_SCRIPT, 'utf16le').toString('base64')];
 export const MAC_ARGS = { perms: ['-l', 'JavaScript', '-e', MAC_PERMS], focus: ['-l', 'JavaScript', '-e', MAC_FOCUS], watch: ['-l', 'JavaScript', '-e', MAC_WATCH],
-  clip: ['-l', 'JavaScript', '-e', MAC_CLIP] };
+  clip: ['-l', 'JavaScript', '-e', MAC_CLIP], post: ['-l', 'JavaScript', '-e', MAC_POST] };
 
 // Input that arrives while Pilot posts, or this long after, is Pilot's own (InjectedInput.grace).
 export const GRACE_MS = 300;
@@ -164,7 +201,7 @@ export class OsHelper extends EventEmitter {
     this.exec = exec;
     this.now = now;
     this.win = null;              // the Windows helper process
-    this.waiters = { f: [], c: [] }; // requests that wait for their reply line, by command
+    this.waiters = { f: [], c: [], p: [] }; // requests that wait for their reply line, by command
     this.mac = null;              // the macOS watch process
     this.watching = false;
     this.posting = 0;
@@ -218,17 +255,17 @@ export class OsHelper extends EventEmitter {
   winSend(cmd) {
     this.winProc().stdin.write(`${cmd}\n`);
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => { if (!this.watching && !this.waiters.f.length && !this.waiters.c.length) this.close(); }, IDLE_MS);
+    this.idleTimer = setTimeout(() => { if (!this.watching && !this.waiters.f.length && !this.waiters.c.length && !this.waiters.p.length) this.close(); }, IDLE_MS);
     this.idleTimer.unref?.();
   }
 
   // Ask the Windows helper; resolves the reply text, or null on a timeout or a dead helper.
   // A late reply still belongs to its waiter (it stays in the queue), so replies never shift to the next request.
-  ask(cmd) {
+  ask(cmd, key = cmd) {
     return new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), FOCUS_TIMEOUT_MS);
       const done = (v) => { clearTimeout(t); resolve(v); };
-      this.waiters[cmd].push(done);
+      this.waiters[key].push(done);
       try { this.winSend(cmd); } catch { done(null); }
     });
   }
@@ -253,6 +290,17 @@ export class OsHelper extends EventEmitter {
   async clipboardRich() {
     if (this.os === 'darwin') return String(await this.exec('osascript', MAC_ARGS.clip, { timeout: 5000 }).catch(() => '')).trim() !== 'false';
     return (await this.ask('c')) !== '0';
+  }
+
+  // A left click at x,y (global pixels) that needs no pointer: Windows posts the mouse messages to a classic control, macOS posts
+  // the events to the frontmost app when its window is under the point. true when it was sent; false when this window cannot take
+  // it (then the caller borrows the pointer).
+  async postClick(x, y) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || Math.abs(x) > 99999 || Math.abs(y) > 99999) return false;
+    if (this.os === 'darwin') {
+      try { return JSON.parse(await this.exec('osascript', [...MAC_ARGS.post, String(x), String(y)], { timeout: 3000 })).ok === true; } catch { return false; }
+    }
+    return (await this.ask(`p ${x} ${y}`, 'p')) === '1';
   }
 
   // [{ id, name, why, url, granted, state }]: state "granted", "denied" or "ask" (macOS asks on first use).

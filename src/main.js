@@ -243,10 +243,15 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     if (!h) return;
     clearTimeout(h.timer);
     // The speaker talks again, or a later part decodes: its text joins this request (the next arm() checks again).
-    if (h.at != null && Date.now() - h.since < wait.maxMs && (voice.state === 'speech' || (!h.provisional && voice.state === 'transcribing'))) return;
+    if (h.at != null && Date.now() - h.since < wait.maxMs && (voice.state === 'speech' || (!h.provisional && voice.state === 'transcribing'))) {
+      // A state that never changes must not hold the request for ever: check again when the longest wait is over.
+      h.timer = setTimeout(release, Math.max(0, h.since + wait.maxMs - Date.now())).unref();
+      return;
+    }
     held = null;
-    const again = !!h.base && running(), mine = joined(h.prefix, h.tail), text = again ? joined(h.base, mine) : mine;
-    sentTurn = { text, base: again ? h.base : '', head: h.prefix, heard: h.at ?? Date.now(), finished: false, provisional: h.provisional };
+    // The text of the running request now: its final may have changed it after this part began to wait.
+    const again = !!h.base && running(), base = again ? sentTurn.text : '', mine = joined(h.prefix, h.tail), text = joined(base, mine);
+    sentTurn = { text, base, head: h.prefix, heard: h.at ?? Date.now(), finished: false, provisional: h.provisional };
     Promise.resolve().then(() => again ? agent.replace(text) : focused(() => agent.send(text))).catch((e) => fail('agent', explain(e?.message)));
   }
   function queue(text, { at, from, lang, provisional }) {
@@ -294,15 +299,15 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   // only when the request changed, and replaces the early turn (one interrupt, the whole request resent). An early
   // request that an instant command ran started no turn: its changed final takes the usual path, so it does not stop
   // another turn that runs.
-  let early = null, earlyInstant = false;
+  const early = new Set(), earlyInstant = new Set(); // the early texts that wait for their final; those that an instant command ran
   let stops = 0; // counts stops: a request waiting for the focus (app notes) checks it
   voice.on('early', ({ text, tag, at, from }) => {
     if ((tag?.mode ?? mode) !== 'agent' || isStop(text) || insertAnswer(text) || !forPilot(text)) return;
-    early = text;
-    earlyInstant = false;
+    early.add(text);
+    earlyInstant.delete(text);
     const ran = hear(text, { at, from, provisional: true });
-    if (ran === true) earlyInstant = true;
-    else if (ran) ran.then((ok) => { if (ok === true && early === text) earlyInstant = true; }, () => {});
+    if (ran === true) earlyInstant.add(text);
+    else if (ran) ran.then((ok) => { if (ok === true && early.has(text)) earlyInstant.add(text); }, () => {});
   });
   // Each part goes by the mode it was spoken in (its tag), not by the mode of now.
   // The language of a part: the one the engine heard, else the setting; "auto" with nothing heard is Greek and English.
@@ -311,8 +316,8 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     hush();
     if (sttState !== 'ok') { sttState = 'ok'; changed(); }
     const partMode = tag?.mode ?? mode;
-    const wasEarly = !!sent && sent === early, ranInstant = wasEarly && earlyInstant;
-    if (wasEarly) early = null;
+    const wasEarly = !!sent && early.has(sent), ranInstant = wasEarly && earlyInstant.has(sent);
+    if (wasEarly) { early.delete(sent); earlyInstant.delete(sent); }
     ipc.broadcast({ ev: 'final', text, engine, mode: partMode });
     if (insertAnswer(text)) insertLast(text);
     else if (partMode === 'dictate') {
@@ -330,7 +335,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
         if (typed) { ipc.broadcast({ ev: 'typed', text: typed }); note('typed', typed.trim()); }
         if (deleted) note('typed', `Deleted: ${deleted.trim()}`);
       }, (e) => fail('desk', e?.message));
-    } else if (wasEarly && !held?.provisional && (!ranInstant || sameRequest(sent, text))) {
+    } else if (wasEarly && !(held?.provisional && held.tail === sent) && (!ranInstant || sameRequest(sent, text))) {
       // The early request already went out: an unchanged final sends nothing, a changed one replaces it.
       note('you', text, { via: 'batch' });
       if (sameRequest(sent, text)) return;

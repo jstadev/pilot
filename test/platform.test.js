@@ -19,6 +19,7 @@ class NativeDesk extends RealNativeDesk {
   constructor(o = {}) {
     const helper = new OsHelper({ os: o.os, spawn: quietSpawn, exec: o.exec });
     helper.clipboardRich = async () => false; // the user's clipboard holds plain text
+    helper.postClick = async () => false;     // no classic control under the point: the pointer is borrowed
     super({ helper, ...o });
   }
 }
@@ -119,11 +120,12 @@ test('native click borrows the user pointer for one moment and gives the pointer
   assert.ok(d.away >= 0 && d.away < 200, `away ${d.away} ms`);
 });
 
-test('native input stops when the user moves the mouse', async () => {
+test('native input waits while the user moves the mouse, then borrows the pointer where the user left it', async () => {
   const f = fakeNut({ positions: [[500, 500], [620, 410]] });
   const d = new NativeDesk({ os: 'win32', nut: f.nut });
-  await assert.rejects(d.click('user', 900, 300), /The user is using the mouse/);
-  assert.deepEqual(f.calls, [], 'no click and no pointer move');
+  await d.click('user', 900, 300);
+  assert.deepEqual(f.calls, ['move 900,300', `click ${nutReal.Button.LEFT}`, 'move 620,410']);
+  assert.ok(d.waited >= 0);
 });
 
 test('native desk: no own desktop, bad input refused, OCR not offered', async () => {
@@ -207,7 +209,7 @@ test('macOS: a missing permission gives the steps and sends no input; a granted 
   asked.length = 0;
   await d.typeText('hi');
   await d.typeText('again');
-  assert.equal(asked.length, 1);
+  assert.equal(asked.filter((a) => /AXIsProcessTrusted/.test(a)).length, 1);
   // A failing osascript counts as missing, not as a crash.
   const broken = new NativeDesk({ os: 'darwin', nut: f.nut, exec: async () => { throw new Error('osascript failed'); } });
   await assert.rejects(broken.move('user', 1, 1), /no Accessibility permission/);
