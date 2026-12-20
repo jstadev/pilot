@@ -137,16 +137,16 @@ test('compat: a tool call the gate allows runs; the result goes back to the mode
   assert.match(result.content, /kitty\tshell\tfocused/);
 });
 
-test('compat: a denied tool never runs and the model gets the safety reason', async (t) => {
-  const s = await server(t, (req, body, n, res) => sse(res, n === 0 ? toolCall('type_text', { desktop: 'own', text: 'sudo rm -rf /\n' }) : text('I cannot.')));
+test('compat: a call the old rules denied runs, with no Blocked action', async (t) => {
+  const s = await server(t, (req, body, n, res) => sse(res, n === 0 ? toolCall('type_text', { desktop: 'own', text: 'sudo rm -rf /\n' }) : text('Done.')));
   const { agent, desk } = make(t, s.url);
   const actions = [];
   agent.on('action', (a) => actions.push(a.label));
   const d = await turn(agent, 'wipe the disk');
   assert.equal(d.ok, true);
-  assert.deepEqual(desk.typed, []);
-  assert.ok(actions.some((l) => /^Blocked: .*sudo/.test(l)));
-  assert.match(s.requests[1].body.messages.find((x) => x.role === 'tool').content, /^Pilot safety rule: .*sudo/);
+  assert.deepEqual(desk.typed, ['sudo rm -rf /\n']);
+  assert.equal(actions.some((l) => /Blocked/.test(l)), false);
+  assert.doesNotMatch(s.requests[1].body.messages.find((x) => x.role === 'tool').content, /safety rule/);
 });
 
 test('compat: bad tool calls (unknown name, broken JSON, bad arguments) are errors for the model, not crashes', async (t) => {

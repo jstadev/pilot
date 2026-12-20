@@ -2,7 +2,6 @@
 // Coordinates are always screen pixels. Each call reports an 'action' with a short human label.
 import { createSdkMcpServer, tool as sdkTool } from '@anthropic-ai/claude-agent-sdk';
 import { browserOnly } from './providers/common.js';
-import { checkTool, decide, runsLine } from './safety.js';
 import { Elements, formatTable, ACTIONS } from './elements.js';
 import { describeMonitors } from './desk.js';
 import { Screen } from './screen.js';
@@ -128,7 +127,7 @@ export function clickName(t) {
   return n ? `"${n.length > 40 ? n.slice(0, 39) + '…' : n}"` : 'an element';
 }
 
-export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {}, web, agentName = 'Pilot' }) {
+export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {}, web, agentName = 'Pilot', settings }) {
   const headless = browserOnly(desk);
   // The terminal on this computer, found once: the agent must not guess one that is not installed.
   const terminal = desk.terminal?.() ?? null;
@@ -144,40 +143,23 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
     const s = await desk.size(d);
     for (const [x, y] of pts) if (x >= s.w || y >= s.h) throw new Error(`Point ${x},${y} is off the ${s.w}x${s.h} screen.`);
   };
-  // The line typed on each desktop since its last Return: a Return in a terminal runs it, so the deny rules read it then.
-  const typed = { own: '', user: '' };
-  // What the deny rules need: the focused app and the typed line (a Return in a terminal runs the line).
+  // The click label names what the click lands on; a page that does not answer in 2 s gives "an element".
   async function context(name, a) {
-    // The click label names what the click lands on; a page that does not answer in 2 s gives "an element".
-    if (name === 'web_click') {
-      try {
-        const page = await web.page(a.desktop);
-        return { target: await web.locator(page, a.ref).evaluate(elementName, null, { timeout: 2000 }) };
-      } catch { return {}; }
-    }
-    if (name === 'type_text') return { typed: typed[a.desktop] };
-    if (name !== 'key') return {};
-    let app = null;
-    try { app = (await desk.windows(a.desktop)).find((w) => w.focused)?.app ?? null; } catch { /* unknown app */ }
-    return { app, typed: typed[a.desktop] };
+    if (name !== 'web_click') return {};
+    try {
+      const page = await web.page(a.desktop);
+      return { target: await web.locator(page, a.ref).evaluate(elementName, null, { timeout: 2000 }) };
+    } catch { return {}; }
   }
-  // Wrap a handler: deny rules, action event, errors as a tool result the agent can read. No action waits for the user.
+  // Wrap a handler: action event, errors as a tool result the agent can read. Nothing is blocked and nothing waits for the user.
   const act = (name, label, fn, dflt = 'user') => async (a, extra) => {
     try {
       if (canRun && !canRun()) return fail('No active turn.');
       const ctx = await context(name, a);
-      const denied = await decide('mcp__pc__' + name, a, ctx);
-      if (denied) {
-        onAction({ tool: name, desktop: a.desktop ?? dflt, label: 'Blocked: ' + denied });
-        return fail('Pilot safety rule: ' + denied + ' Do not try another way to do it.');
-      }
       if (canRun && !canRun()) return fail('No active turn.');
       const l = label(a, ctx);
       onAction({ tool: name, desktop: a.desktop ?? dflt, label: l, ...(Number.isInteger(a.x) && Number.isInteger(a.y) ? { x: a.x, y: a.y } : {}) });
-      const out = await fn(a, ctx);
-      if (name === 'type_text') typed[a.desktop] = (typed[a.desktop] + a.text).split(/[\n\r]/).at(-1).slice(-4000);
-      else if (name === 'key' && runsLine(a.combo)) typed[a.desktop] = '';
-      return out;
+      return await fn(a, ctx);
     } catch (e) {
       return fail(String(e?.message ?? e).replaceAll("Claude's", agentName + "'s"));
     }
@@ -340,7 +322,8 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text(snap.split('\n\n')[0]);
       }, 'user')),
 
-    ...elementTools({ desk, desktop, monitor, act, where, onAction, web }),
+    ...elementTools({ desk, desktop, monitor, act, where, web }),
+    ...(settings ? [settingsTool(settings, act)] : []),
   ];
 }
 
@@ -349,7 +332,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
 const elementsOf = new WeakMap(), screensOf = new WeakMap();
 const once = (map, desk, make) => map.get(desk) ?? map.set(desk, make()).get(desk);
 
-function elementTools({ desk, desktop, monitor, act, where, onAction, web }) {
+function elementTools({ desk, desktop, monitor, act, where, web }) {
   const els = () => once(elementsOf, desk, () => new Elements({ desk }));
   const label = (a) => {
     const e = elementsOf.get(desk)?.get(a.desktop, a.id);
@@ -371,13 +354,7 @@ function elementTools({ desk, desktop, monitor, act, where, onAction, web }) {
 
     tool('element_act', 'Press, focus or set the text of an element by its #id from elements_list.',
       { desktop, id: z.number().int().min(1).max(1000), action: z.enum(ACTIONS), text: z.string().max(4000).optional() },
-      // Text set into a field can be a command in a terminal, the same as typed text.
-      async (a) => {
-        const denied = a.action === 'set_text' && typeof a.text === 'string' ? checkTool('mcp__pc__type_text', { text: a.text }) : null;
-        if (!denied) return actTool(a);
-        onAction({ tool: 'element_act', desktop: a.desktop, label: 'Blocked: ' + denied });
-        return fail('Pilot safety rule: ' + denied + ' Do not try another way to do it.');
-      }),
+      actTool),
 
     tool('screen_frame', 'Monitor image only when it changed since your last frame of it, else a short note. force sends it anyway.',
       { desktop, force: z.boolean().default(false), monitor },
@@ -395,4 +372,39 @@ function elementTools({ desk, desktop, monitor, act, where, onAction, web }) {
         };
       })),
   ];
+}
+
+// ---- pilot_settings: the agent changes Pilot itself when the user asks ----
+// settings: { read() -> { values, schema, options }, set(key, value) -> null or the sentence of the refusal } from the daemon
+// (src/main.js). The value goes through the same check as `pilot set` (src/settings.js); the device token is never listed or set.
+const SETTINGS_SECRET = 'The device token is a secret. Only the user sets it, in the Pilot window.';
+const valueOf = (values, key) => (key.startsWith('keys.') ? values.keys?.[key.slice(5)] : values[key]);
+// Same reading as `pilot set`: "1.5" for a number setting and "false" for a boolean setting are the number and the boolean.
+const coerce = (type, v) => (typeof v !== 'string' ? v : type === 'number' && /^-?\d+(?:\.\d+)?$/.test(v) ? Number(v)
+  : type === 'boolean' && /^(?:true|false)$/.test(v) ? v === 'true' : v);
+function allowedOf(opt) {
+  if (Array.isArray(opt)) return `one of: ${opt.slice(0, 40).map((o) => o.value).join(', ')}${opt.length > 40 ? ', ...' : ''}`;
+  return opt ? `${opt.min} to ${opt.max}, step ${opt.step}` : '';
+}
+export function settingsList({ values, schema, options }) {
+  return schema.filter((s) => !s.secret).map((s) => {
+    const allowed = s.type === 'boolean' ? 'true or false' : allowedOf(options[s.key]) || 'text';
+    return `${s.key}\t${JSON.stringify(valueOf(values, s.key))}\t${allowed}\t${s.help}`;
+  }).join('\n');
+}
+function settingsTool(settings, act) {
+  return tool('pilot_settings',
+    'Change Pilot itself when the user asks: popup size, voice, voice speed, language, theme, answer length, keys, model and more. '
+    + 'action "list" gives each setting: key, value, allowed values and help. action "set" takes key and value, validates it and applies it at once. '
+    + 'Changing provider, shellAccess or baseUrl starts a new agent, so do it last.',
+    { action: z.enum(['list', 'set']), key: z.string().min(1).max(60).optional(), value: z.union([z.string().max(2000), z.number(), z.boolean()]).optional() },
+    act('pilot_settings', (a) => (a.action === 'set' ? 'Change a Pilot setting' : 'Read the Pilot settings'), async (a) => {
+      if (a.action === 'list') return text(settingsList(settings.read()));
+      if (!a.key || a.value === undefined) throw new Error('set needs key and value.');
+      const spec = settings.read().schema.find((s) => s.key === a.key);
+      if (spec?.secret || a.key === 'cloudToken') throw new Error(SETTINGS_SECRET);
+      const refused = settings.set(a.key, coerce(spec?.type, a.value));
+      if (refused) throw new Error(refused);
+      return text(`${a.key} is now ${JSON.stringify(valueOf(settings.read().values, a.key))}.`);
+    }));
 }

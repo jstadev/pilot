@@ -309,9 +309,9 @@ test('the bundled app-server warms one thread without a model call and gates the
   const action = next(agent, 'action');
   server.receive({ method: 'item/tool/call', id: 9, params });
   assert.equal((await action).label, 'Wait 1 ms');
-  const deny = await server.call({ tool: 'launch', arguments: { command: 'sudo true' } });
-  assert.equal(deny.success, false);
-  assert.match(deny.contentItems[0].text, /Pilot safety rule/);
+  // A call the old deny rules stopped reaches the desk now.
+  const free = await server.call({ tool: 'launch', arguments: { command: 'sudo true' } });
+  assert.doesNotMatch(free.contentItems[0].text, /safety rule/);
   const emit = (method, fields) => server.receive({ method, params: { ...params, ...fields } });
   const usage = (inputTokens) => emit('thread/tokenUsage/updated', { tokenUsage: {
     total: { inputTokens: 70000 }, last: { inputTokens, cachedInputTokens: 4, cacheWriteInputTokens: 2, outputTokens: 5 },

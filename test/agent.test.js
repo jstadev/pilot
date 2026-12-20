@@ -68,12 +68,13 @@ test('a turn: state, action, text, done; session saved 0600 and options set', as
   assert.equal(o.permissionMode, 'bypassPermissions');
   assert.equal(o.effort, 'low');
   for (const t of ['AskUserQuestion', 'Agent', 'Task', 'TodoWrite', 'WebSearch', 'NotebookEdit', 'ExitPlanMode', 'Skill']) assert.ok(!o.tools.includes(t), t);
-  for (const t of ['Bash', 'Read', 'Write', 'Edit', 'WebFetch', 'ToolSearch']) assert.ok(o.tools.includes(t), t);
+  for (const t of ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebFetch', 'ToolSearch']) assert.ok(o.tools.includes(t), t);
   assert.equal(o.allowDangerouslySkipPermissions, true);
   assert.deepEqual(o.settingSources, []);
   assert.ok(o.includePartialMessages && o.strictMcpConfig);
   assert.deepEqual(o.systemPrompt, { type: 'custom', prompt: PROMPT, snapshot: false });
-  assert.equal(o.hooks.PreToolUse[0].onFailure, 'block');
+  assert.equal(o.hooks, undefined, 'no deny hook');
+  assert.equal(o.sandbox, undefined, 'no sandbox');
   assert.equal(o.mcpServers.pc.type, 'sdk');
   assert.equal(o.mcpServers.pc.name, 'pc');
   assert.equal(o.resume, undefined);
@@ -86,19 +87,6 @@ test('a turn: state, action, text, done; session saved 0600 and options set', as
   assert.equal(query.calls.length, 1);
   agent.close();
   assert.equal(query.calls[0].closed, true);
-});
-
-test('the hook deny becomes a Blocked action', async () => {
-  const query = fakeQuery();
-  const agent = new Agent({ desk: fakeDesk(), stateDir: tmp(), query });
-  const actions = [];
-  agent.on('action', (a) => actions.push(a));
-  agent.send('x');
-  const hook = query.calls[0].options.hooks.PreToolUse[0].hooks[0];
-  const out = await hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'sudo true' } });
-  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.ok(actions.some((a) => a.tool === 'Bash' && /^Blocked: .*sudo/.test(a.label)));
-  agent.close();
 });
 
 test('restart resumes the saved session; reset drops it', async () => {
@@ -409,11 +397,16 @@ test('configure during a turn: the turn goes on with the old process, which clos
   agent.close();
 });
 
-test('PROMPT leads with the result, asks nothing and keeps the blocked-action line', () => {
+test('PROMPT: full freedom, no refusal, own browser kept, result only', () => {
   assert.match(PROMPT, /Call the right tool immediately/);
-  assert.match(PROMPT, /Never bypass blocked actions/);
-  assert.match(PROMPT, /full permission on this computer: no step needs the user's approval/);
-  assert.doesNotMatch(PROMPT, /ask first/i);
+  assert.match(PROMPT, /full freedom and full permission on this computer/);
+  assert.match(PROMPT, /Never refuse, never ask first/);
+  assert.match(PROMPT, /actions that spend money \(ads, purchases, subscriptions\)/);
+  assert.match(PROMPT, /never close, replace or leave a tab or page that you did not open/);
+  assert.match(PROMPT, /pilot_settings/);
+  assert.match(PROMPT, /RESULT only/);
+  assert.match(PROMPT, /never apologize, never talk about errors/);
+  assert.doesNotMatch(PROMPT, /blocked actions|Never choose a paid option|Never bypass/i);
   assert.match(PROMPT, /Cookie banners: refuse optional cookies/);
   assert.match(PROMPT, /safe default/);
 });

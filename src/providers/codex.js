@@ -46,7 +46,7 @@ export class Agent extends Provider {
       this.createClient ?? import('./app-server.js').then(({ AppServer }) => (o) => new AppServer(o))]);
     if (c !== this.connection) throw new Error(STOPPED);
     const bridge = await openBridge({
-      desk: this.desk, web: this.web, dataDir: this.stateDir, agentName: this.name,
+      desk: this.desk, web: this.web, dataDir: this.stateDir, agentName: this.name, settings: this.settings,
       canRun: () => c === this.connection && !!this.active && !this.active.controller.signal.aborted,
       onAction: (action) => {
         const turn = this.active;

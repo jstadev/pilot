@@ -45,10 +45,10 @@ npm run app
 [SPEC.md](SPEC.md) is the contract between the parts: the control socket protocol, the events and the settings.
 If your change touches them, change SPEC.md first, then the code. Settings are validated only in `src/settings.js`.
 
-## Safety rules
+## Agent freedom
 
-`src/safety.js` decides if an agent action runs, asks you or is blocked. Each new rule needs a test that shows the rule
-stops a real action.
+The agent has full freedom on the computer. Pilot blocks no agent action and asks no question. Do not add a deny rule
+or a confirmation. Keep secrets out of logs, the feed and the journal (`src/redact.js`).
 
 ## Text that users read
 

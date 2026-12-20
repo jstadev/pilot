@@ -12,10 +12,9 @@ import * as settingsStore from './settings.js';
 import { createCloud } from './cloud-client.js';
 import { createInstant } from './instant.js';
 import { isStop as stopWord } from './lang/index.js';
-import { protectPaths } from './safety.js';
 import { Memory } from './memory.js';
 import { redact } from './redact.js';
-import { addressed, insertAnswer } from './addressed.js';
+import { addressed, insertAnswer, turnEnd, smallTalk, TURN } from './addressed.js';
 import { doctor, explain } from './doctor.js';
 import { captureCommand, listMics, remember as rememberMics } from './audio.js';
 import { CATALOG, isCompat } from './providers/catalog.js';
@@ -88,7 +87,7 @@ export { runtimeDir };
 export async function createDaemon({ runtime = runtimeDir(), config = {}, stateDir = path.join(os.homedir(), '.local/state/pilot'),
   settings = settingsStore.defaults(), settingsFile = settingsStore.FILE, bindsFile = settingsStore.BINDS, warnings = [],
   audio = 'capture', provider, speech, platform, modelsDir = path.join(stateDir, 'models'), ports,
-  Desk, Voice: VoiceClass = Voice, ...unknown } = {}) {
+  Desk, Voice: VoiceClass = Voice, turn, ...unknown } = {}) {
   // A caller with an old option (Agent, typeText) would get the real parts in its place, e.g. a real agent process.
   const stale = Object.keys(unknown);
   if (stale.length) throw new Error(`createDaemon has no option ${stale.join(', ')}.`);
@@ -128,12 +127,15 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   const noAgent = providers ? null : 'The agent part is missing (src/providers/index.js), so Pilot cannot send this to an agent.';
   // One memory for every agent of this daemon: a new provider keeps the routes, lessons and notes.
   const memory = new Memory({ dir: stateDir, historyDays: values.historyDays, enabled: values.memory });
+  // The pilot_settings tool of the agent (src/tools.js): the settings now, and a change through the same code as `set`.
+  const agentSettings = {
+    read: () => ({ values, schema: settingsStore.schema(), options: settingsStore.options(values, voices()) }),
+    set: (key, value) => set(key, value, null),
+  };
   const makeAgent = () => noAgent ? new MissingAgent(noAgent, values.model)
-    : providers.createAgent({ provider: values.provider, desk, config: agentConfig(), stateDir, memory });
+    : providers.createAgent({ provider: values.provider, desk, config: agentConfig(), stateDir, memory, settings: agentSettings });
   let agent = makeAgent();
   const ipc = new Ipc({ runtime });
-  // The agent may not read the UI key, the socket, the browser profiles or the logs of this daemon.
-  protectPaths(runtime, stateDir);
   const logDir = path.join(stateDir, 'log');
   const log = [];
   const dictation = createDictation();
@@ -217,6 +219,58 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     return done || false;
   }
 
+  // ---- One utterance, one request ----
+  // A spoken part does not go to the agent at once. It waits until the speaker is done: TURN.completeMs of silence after a
+  // part that reads as complete, TURN.openMs after one that needs more (turnEnd in src/addressed.js), and as long as the
+  // speaker talks or a part decodes. Parts that wait together go as one request. A part that comes while the agent runs the
+  // request of the part before it (its speech begins within TURN.joinMs of the end of that part) is the same request: the
+  // running turn stops (agent.replace) and the joined text goes in the same session. Thanks and okay start no turn while work runs. An instant command runs at once.
+  // A part without a time (a caller with no speech timing) goes at once and joins nothing.
+  const wait = { ...TURN, ...turn };
+  let held = null;     // the request that waits: { base, prefix, tail, at, since, provisional, lang, timer }
+  let sentTurn = null; // the request that went to the agent last: { text, base, head, heard, finished, provisional }
+  const running = () => !!sentTurn && !sentTurn.finished;
+  const dropTurn = () => { clearTimeout(held?.timer); held = null; sentTurn = null; };
+  const joined = (...parts) => parts.filter(Boolean).join(' ');
+  function arm() {
+    clearTimeout(held.timer);
+    if (held.at == null) return release();
+    const ms = turnEnd(joined(held.prefix, held.tail)) === 'complete' ? wait.completeMs : wait.openMs;
+    held.timer = setTimeout(release, Math.max(0, held.at + ms - Date.now())).unref();
+  }
+  function release() {
+    const h = held;
+    if (!h) return;
+    clearTimeout(h.timer);
+    // The speaker talks again, or a later part decodes: its text joins this request (the next arm() checks again).
+    if (h.at != null && Date.now() - h.since < wait.maxMs && (voice.state === 'speech' || (!h.provisional && voice.state === 'transcribing'))) return;
+    held = null;
+    const again = !!h.base && running(), mine = joined(h.prefix, h.tail), text = again ? joined(h.base, mine) : mine;
+    sentTurn = { text, base: again ? h.base : '', head: h.prefix, heard: h.at ?? Date.now(), finished: false, provisional: h.provisional };
+    Promise.resolve().then(() => again ? agent.replace(text) : focused(() => agent.send(text))).catch((e) => fail('agent', explain(e?.message)));
+  }
+  function queue(text, { at, from, lang, provisional }) {
+    if (held) {
+      // The final of a part replaces its early text; a new part follows the parts that wait.
+      if (!held.provisional) held.prefix = joined(held.prefix, held.tail);
+      Object.assign(held, { tail: text, provisional, at: at ?? held.at, lang: lang ?? held.lang });
+    } else {
+      const base = at != null && running() && from - sentTurn.heard < wait.joinMs ? sentTurn.text : '';
+      held = { base, prefix: '', tail: text, at, since: Date.now(), provisional, lang };
+    }
+    arm();
+  }
+  // Same return as toAgent: true when an instant command ran it, a promise of that while the first app list loads, else false.
+  function hear(text, { at = null, from = at, lang, provisional = false } = {}) {
+    if (!provisional && at != null && smallTalk(text) && (held || running() || agent.state.agent !== 'idle')) return false;
+    const done = !held && values.instantCommands && instant.handle(text, lang);
+    if (done === true) return true;
+    const go = () => queue(text, { at, from, lang, provisional });
+    if (!done) { go(); return false; }
+    done.then((ok) => { if (!ok) go(); }).catch((e) => fail('agent', explain(e?.message)));
+    return done;
+  }
+
   // ---- Voice ----
   // A new mode or speech engine while listening: the open part ends with its old tag and engine (its final still comes),
   // then the mic starts again. Voice clears its session when the capture has closed, so the start waits for that.
@@ -232,7 +286,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     voice.stop();
     resume();
   }
-  voice.on('state', () => { resume(); changed(); });
+  voice.on('state', () => { resume(); changed(); if (held) arm(); });
   voice.on('level', (rms) => { if (voice.listening) ipc.broadcast({ ev: 'level', rms }); });
   voice.on('partial', (text) => { if (text) hush(); ipc.broadcast({ ev: 'partial', text }); });
   voice.on('error', (message, source) => fail(source === 'audio' ? 'audio' : 'stt', message));
@@ -242,18 +296,18 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   // another turn that runs.
   let early = null, earlyInstant = false;
   let stops = 0; // counts stops: a request waiting for the focus (app notes) checks it
-  voice.on('early', ({ text, tag }) => {
+  voice.on('early', ({ text, tag, at, from }) => {
     if ((tag?.mode ?? mode) !== 'agent' || isStop(text) || insertAnswer(text) || !forPilot(text)) return;
     early = text;
     earlyInstant = false;
-    const ran = toAgent(text, { via: 'batch' });
+    const ran = hear(text, { at, from, provisional: true });
     if (ran === true) earlyInstant = true;
     else if (ran) ran.then((ok) => { if (ok === true && early === text) earlyInstant = true; }, () => {});
   });
   // Each part goes by the mode it was spoken in (its tag), not by the mode of now.
   // The language of a part: the one the engine heard, else the setting; "auto" with nothing heard is Greek and English.
   const partLang = (heard) => heard ?? (values.lang === 'auto' ? 'mix' : values.lang);
-  voice.on('final', ({ text, engine, tag, lang: heard, early: sent }) => {
+  voice.on('final', ({ text, engine, tag, lang: heard, early: sent, at, from }) => {
     hush();
     if (sttState !== 'ok') { sttState = 'ok'; changed(); }
     const partMode = tag?.mode ?? mode;
@@ -276,15 +330,22 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
         if (typed) { ipc.broadcast({ ev: 'typed', text: typed }); note('typed', typed.trim()); }
         if (deleted) note('typed', `Deleted: ${deleted.trim()}`);
       }, (e) => fail('desk', e?.message));
-    } else if (wasEarly && (!ranInstant || sameRequest(sent, text))) {
-      if (sameRequest(sent, text)) return;
+    } else if (wasEarly && !held?.provisional && (!ranInstant || sameRequest(sent, text))) {
+      // The early request already went out: an unchanged final sends nothing, a changed one replaces it.
       note('you', text, { via: 'batch' });
-      Promise.resolve().then(() => agent.replace(text)).catch((e) => fail('agent', e?.message));
+      if (sameRequest(sent, text)) return;
+      const whole = joined(sentTurn?.base, sentTurn?.head, text);
+      if (sentTurn) Object.assign(sentTurn, { text: whole, provisional: false });
+      Promise.resolve().then(() => agent.replace(whole)).catch((e) => fail('agent', e?.message));
     } else if (isStop(text)) {
       note('you', text);
+      dropTurn();
       (stops++, Promise.resolve()).then(() => agent.interrupt()).catch((e) => fail('agent', e?.message));
     } else if (!forPilot(text)) note('action', `Not for Pilot: ${text}`);
-    else toAgent(text, { via: 'batch', ...(heard ? { lang: heard } : {}) });
+    else {
+      note('you', text, { via: 'batch' });
+      hear(text, { at, from, lang: heard, provisional: false });
+    }
   });
 
   // ---- Speech for Pilot, the last answer, mics and pilot doctor (src/addressed.js, src/audio.js, src/doctor.js) ----
@@ -329,6 +390,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
       const firstMs = Number.isFinite(d.firstMs) ? d.firstMs : null, summary = redact(String(d.summary ?? '')).slice(0, 300);
       ipc.broadcast({ ev: 'done', ok: d.ok, summary, ms: d.ms, firstMs, ...(d.cost != null ? { cost: d.cost } : {}) });
       record({ at: Date.now(), kind: 'done', ok: d.ok, ms: d.ms, firstMs });
+      if (sentTurn) sentTurn.finished = true;
       if (d.ok) { answer = lastText || summary; speak(summary); }
       lastText = '';
     });
@@ -342,6 +404,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   // A new provider: the old agent ends (its running turn too). The new one gets its binary now, but no process yet.
   async function swapAgent() {
     const old = agent, next = makeAgent();
+    dropTurn();
     old.removeAllListeners();
     agent = next;
     attach(agent);
@@ -356,7 +419,8 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   desk.on('error', (message) => fail('desk', message));
 
   // ---- Settings ----
-  const refuse = (client, message) => ipc.reply(client, { ev: 'error', source: 'settings', message });
+  // client null: the agent changes a setting; the refusal goes back to the tool as the return value of set().
+  const refuse = (client, message) => { if (client) ipc.reply(client, { ev: 'error', source: 'settings', message }); return message; };
   // A failure after the save goes to the feed, and to the client that asked when it does not get the feed.
   const applyFailed = (client, message) => {
     if (!ipc.subscribed.has(client)) refuse(client, message);
@@ -397,6 +461,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     try { apply(key, client); } catch (e) { applyFailed(client, e?.message || 'The new setting did not apply.'); }
     ipc.broadcast(settingsEvent());
     changed();
+    return null;
   }
   // Import and reset change many keys at once: the file is saved once, then each changed key applies as a `set` of it.
   // An error leaves the values and the file unchanged.
@@ -626,6 +691,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
         case 'send': return toAgent(cmd.text);
         case 'stop':
           hush();
+          dropTurn();
           relisten = false;
           (stops++, Promise.resolve()).then(() => agent.interrupt()).catch((e) => fail('agent', e?.message));
           voice.stop({ drop: true });
@@ -633,6 +699,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
           return changed();
         case 'new':
           hush();
+          dropTurn();
           Promise.resolve().then(() => { agent.reset(); agent.warm?.(); }).catch((e) => fail('agent', e?.message));
           awake();
           return changed();

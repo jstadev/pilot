@@ -143,9 +143,7 @@ input.text { width: 190px; }
 
 /* Popups */
 .popups { position: absolute; top: 0; left: 8px; right: 8px; display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
-.pop { background: var(--glass); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; line-height: var(--line); overflow-wrap: anywhere; animation: in var(--motion) ease-out; transition: opacity 300ms; }
-.pop.action { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pop.error { color: var(--error); border-color: var(--error-line); }
+.pop { --s: var(--pop-scale, 1.5); background: var(--glass); border: 1px solid var(--accent-soft); border-radius: var(--radius); padding: calc(10px * var(--s)) calc(14px * var(--s)); font-size: calc(13px * var(--s)); color: var(--text); line-height: var(--line); overflow-wrap: anywhere; animation: in var(--motion) ease-out; transition: opacity 300ms; }
 .pop.gone { opacity: 0; }
 @keyframes in { from { opacity: 0; transform: translateY(-6px); } }
 

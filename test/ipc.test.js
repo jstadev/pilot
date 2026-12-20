@@ -449,11 +449,11 @@ test('set validates, saves, applies and broadcasts; a bad value leaves the file 
     const ev = await a.until((e) => e.ev === 'settings');
     assert.deepEqual(ev.values, { autoUpdate: true, provider: 'claude', baseUrl: '', lang: 'en', mode: 'dictate', model: 'claude-opus-5-5', effort: 'high',
       keys: { talk: 'SUPER + CTRL + T', dictate: 'SUPER + ALT + D', stop: 'SUPER + ALT + X', peek: 'SUPER + ALT + P' },
-      popups: true, popupSeconds: 5, pill: 'always', answerLength: 'short', lineHeight: 1.6, voiceReply: true, voice: 'auto',
+      popups: true, popupSeconds: 5, popupScale: 1.5, pill: 'always', answerLength: 'short', lineHeight: 1.6, voiceReply: true, voice: 'auto',
       voiceEl: 'auto', voiceRate: 1, voiceVolume: 1, speechEngine: 'local', sttModel: 'auto', theme: 'system', cloudUrl: '', cloudToken: false, dictationStyle: 'clean', instantCommands: true, memory: true, historyDays: 30,
       addressCheck: true, micDevice: 'default', uiLanguage: 'auto', shellAccess: true, mainScreen: 'auto' });
     assert.deepEqual(Object.keys(ev.options), ['provider', 'model', 'effort', 'answerLength', 'mode', 'voice', 'voiceEl', 'voiceRate',
-      'voiceVolume', 'lang', 'speechEngine', 'sttModel', 'micDevice', 'dictationStyle', 'historyDays', 'theme', 'lineHeight', 'uiLanguage', 'pill', 'popupSeconds']);
+      'voiceVolume', 'lang', 'speechEngine', 'sttModel', 'micDevice', 'dictationStyle', 'historyDays', 'theme', 'lineHeight', 'uiLanguage', 'pill', 'popupSeconds', 'popupScale']);
     assert.deepEqual(ev.options.lang.slice(0, 2), [{ value: 'auto', label: 'Automatic' }, { value: 'mix', label: 'Greek and English' }]);
   } finally { a.sock.destroy(); b.sock.destroy(); await d.close(); }
 });

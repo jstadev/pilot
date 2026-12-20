@@ -26,7 +26,8 @@ Scope {
   property string stt: "unknown"
   property real level: 0
 
-  // Newest line for the pill. kind: partial, you, claude, action, error, typed.
+  // Newest line for the pill. kind: partial, you, claude, typed. The agent's text during a turn, its actions and the
+  // errors stay out of it: the pill shows the words of the user and the answer (the feed has the rest).
   property string lineText: ""
   property string lineKind: ""
 
@@ -65,6 +66,7 @@ Scope {
   // Spec defaults for the widget-only settings until the daemon sends values.
   readonly property bool popupsOn: settings && settings.popups != null ? settings.popups : true
   readonly property int popupSeconds: settings && settings.popupSeconds != null ? settings.popupSeconds : 5
+  readonly property real popupScale: settings && settings.popupScale != null ? settings.popupScale : 1.5
   readonly property string pillMode: settings && settings.pill != null ? settings.pill : "always"
   readonly property real lineHeight: settings && settings.lineHeight != null ? settings.lineHeight : 1.6
   readonly property string answerLength: settings && settings.answerLength != null ? settings.answerLength : "short"
@@ -78,9 +80,7 @@ Scope {
   readonly property string agentTitle: agentName.charAt(0).toUpperCase() + agentName.slice(1)
 
   signal cursor(string desktop, real x, real y, string phase)
-  signal action(string label)
   signal done(bool ok, string summary)
-  signal failed(string source, string message)
   // Any event from the daemon (the pill in "active" mode shows on it).
   signal activity()
   // Download progress of one speech model: { id, received, total, status }.
@@ -240,15 +240,7 @@ Scope {
       if (providerModels[id]) requestModels(id)
       break
     }
-    case "agent_text":
-      if (isStr(ev.text, 20000)) setLine("claude", ev.text)
-      break
-    case "action":
-      if (isStr(ev.label, 500)) {
-        setLine("action", ev.label)
-        action(ev.label)
-      }
-      break
+    // `agent_text` (the agent's words during a turn) and `action` change nothing here: the answer is the `done` summary.
     case "error":
       if (!isStr(ev.message, 1000)) break
       if (ev.source === "login" || ev.source === "models") {
@@ -265,13 +257,11 @@ Scope {
         }
         break
       }
-      setLine("error", ev.message)
-      failed(isStr(ev.source, 40) ? ev.source : "", ev.message)
+      // Any other error goes to the feed (a `log` event) and to the log, not to the pill or a popup.
       break
     case "done":
       if (typeof ev.ok !== "boolean") break
-      if (ev.ok === true && isStr(ev.summary, 300) && ev.summary.length > 0 && lineKind !== "claude")
-        setLine("claude", ev.summary)
+      if (ev.ok === true && isStr(ev.summary, 300) && ev.summary.length > 0) setLine("claude", ev.summary)
       done(ev.ok, isStr(ev.summary, 300) ? ev.summary : "")
       break
     case "cursor":

@@ -132,8 +132,6 @@ PanelWindow {
   function kindColor(kind) {
     switch (kind) {
     case "partial": return Theme.dim
-    case "error": return Theme.error
-    case "action": return Theme.dim
     case "claude": return Theme.text
     default: return Theme.text
     }

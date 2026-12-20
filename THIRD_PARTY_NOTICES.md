@@ -40,7 +40,7 @@ Ported parts:
 | `src/elements.js`, `src/platform/scripts/*` | `app/Sources/FreefallClient/AX.swift`, `Elements.swift` |
 | `src/screen.js` | `capture/gate.py` |
 | `src/voice.js`, `src/main.js` (early start) | `src/freefall/audio/early.py`, `brain/loop.py` (`add_utterance`) |
-| `src/safety.js` | `src/freefall/safety/gate.py`, `decide/local.py`, `safety/killswitch.py`, `app/Sources/FreefallClient/SecureFieldMask.swift` |
+| `src/tools.js` (password blackout) | `app/Sources/FreefallClient/SecureFieldMask.swift` |
 | `src/doctor.js`, `src/main.js` (agent error text) | `src/freefall/server/session.py` (`failure_message`), `src/freefall/cli.py` (`doctor_fixes`) |
 | `src/memory.js` (hint fence, app notes) | `src/freefall/server/session.py` (`memory_hint`), `src/freefall/app_notes.py`, `src/freefall/brain/prompt.py` |
 | `src/lang/*` (stop and polite words) | `src/freefall/audio/utterance.py` |

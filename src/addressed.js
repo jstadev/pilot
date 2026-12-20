@@ -73,6 +73,46 @@ export function addressed(text) {
   return { for: true };
 }
 
+// ---- The end of a turn: one utterance is one request ----
+// A word that cannot end a request: an article, a preposition or a conjunction ("και", "to", "of").
+const HANG = set('the a an and or but to of in on at for with from by that this my your as if so then '
+  + 'και να το τη την της του τον των τα τους τις ο η οι ενα μια ενας με σε στο στη στην στον στα στις στους απο για οτι που '
+  + 'αλλα θα δεν μη μην πιο ως αν οταν');
+// The object of a verb as a pronoun: "κάνε το", "make it". A part of two words that ends in it needs more speech.
+const OBJECT = set('it that this them το τα τον την τη αυτο αυτα αυτον αυτην');
+// One word that is a whole request or answer.
+const SINGLE = set('yes no ok okay stop continue again undo redo cancel next back ναι οχι οκ συνεχισε ξανα ακυρωσε επομενο πισω ενταξει');
+const SOFT_END = /(?:\.{3}|…)\s*$/u;
+const HARD_END = /[.?!;\u037e]\s*$/u;
+
+// Silence that ends a request (ms after the speaker stopped): after a complete part, after a part that needs more; how long a
+// part that comes while the agent runs still joins the request of the part before it; the longest wait for a speaker that
+// does not stop.
+export const TURN = { completeMs: 450, openMs: 1400, joinMs: 6000, maxMs: 8000 };
+
+// Whether a spoken part reads as the end of a request: 'complete' (a verb and an object, a question, or a sentence that the
+// recognizer ended with a mark) or 'open' (a word that needs more, an article, a lone word that is no command).
+// Greek and English; a local word check.
+export function turnEnd(text) {
+  const raw = String(text).trim(), words = plain(raw).filter((w) => w !== '?');
+  if (!words.length || SOFT_END.test(raw)) return 'open';
+  const last = words.at(-1);
+  if (words.length === 1) return SINGLE.has(last) ? 'complete' : 'open';
+  if (HANG.has(last) || (words.length <= 2 && OBJECT.has(last))) return 'open';
+  if (HARD_END.test(raw)) return 'complete';
+  let i = 0;
+  while (i < words.length - 1 && LEAD.has(words[i])) i++;
+  return words.length >= (VERBS.has(words[i]) || QUESTION.has(words[i]) ? 3 : 4) ? 'complete' : 'open';
+}
+
+// Thanks and okay, with no request in them: while work runs they start no turn and join no request.
+const THANKS = set('thank thanks thx ευχαριστω ευχαριστουμε ok okay οκ οκει ενταξει alright great perfect nice cool fine good ωραια τελεια μπραβο καλα');
+const THANKS_MORE = set('you very much so a lot παρα πολυ σε σας και ολα');
+export function smallTalk(text) {
+  const words = plain(text).filter((w) => w !== '?');
+  return words.length > 0 && words.length <= 5 && words.some((w) => THANKS.has(w)) && words.every((w) => THANKS.has(w) || THANKS_MORE.has(w));
+}
+
 // "insert that", "type the answer", "γράψε την απάντηση": the whole part asks to type the last agent answer.
 const INSERT = new Set(['insert that', 'insert it', 'insert the answer', 'insert the last answer', 'insert your answer', 'type the answer',
   'type the last answer', 'type your answer', 'type that answer', 'write the answer', 'paste the answer',

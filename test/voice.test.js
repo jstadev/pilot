@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Voice, NO_CLOUD, createChunker, toFloat, toPcm, tidy, trimOverlap } from '../src/voice.js';
+const noAt = (list) => { for (const e of list) assert.equal(typeof e.at, 'number'); return list.map(({ at, from, ...rest }) => rest); };
 
 const RATE = 16000;
 const dirs = [];
@@ -79,7 +80,7 @@ test('finals come in part order when answers come out of order', async () => {
   const dir = tmp();
   const stt = fakeStt((n) => later([300, 150, 0][n], { text: 'part ' + n }));
   const ev = await run(new Voice({ audioCmd: source(dir), cloud: stt, lang: 'el' }));
-  assert.deepEqual(ev.final, [0, 1, 2].map((n) => ({ text: 'part ' + n, engine: 'cloud', tag: null })));
+  assert.deepEqual(noAt(ev.final), [0, 1, 2].map((n) => ({ text: 'part ' + n, engine: 'cloud', tag: null })));
   assert.equal(stt.calls.length, 3);
   assert.ok(stt.calls.every((c) => c.lang === 'el' && c.bytes > RATE * 2));
   assert.ok(ev.state.includes('speech') && ev.state.includes('transcribing'));
@@ -95,7 +96,7 @@ test('an empty final is skipped, a failed part is an error, later parts still co
     : n === 1 ? Promise.reject(Object.assign(new Error('Send 16 kHz mono 16-bit WAV audio.'), { status: 400 }))
       : Promise.resolve({ text: 'last' }));
   const ev = await run(new Voice({ audioCmd: source(dir), cloud: stt }));
-  assert.deepEqual(ev.final, [{ text: 'last', engine: 'cloud', tag: null }]);
+  assert.deepEqual(noAt(ev.final), [{ text: 'last', engine: 'cloud', tag: null }]);
   assert.ok(ev.error.some(([s, m]) => s === 'stt' && m === 'A part did not transcribe. Send 16 kHz mono 16-bit WAV audio.'));
 });
 

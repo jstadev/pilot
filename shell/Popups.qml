@@ -3,18 +3,20 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 
-// Popups near the top centre of the user's screen. The action line replaces the
-// previous one and fades 2.5 s after the last action; an answer stays
-// popupSeconds (+1 s per 80 chars, max 20 s); a failure shows in red for
-// popupSeconds. At most 2 show, the newest on top. The input mask is empty,
-// so clicks go through. An answer is cut to the answerLength setting, and the
-// text uses the lineHeight setting.
+// Popups near the top centre of the user's screen. Only the answer of a request
+// shows: the summary of a `done` with ok true. No action, no text of the agent
+// during a turn, no failure (the feed and `pilot tail` have those). The answer
+// stays popupSeconds from the moment it shows, plus 1 s per 15 words. At most 2
+// show, the newest on top. The input mask is empty, so clicks go through. An
+// answer is cut to the answerLength setting; the text uses the lineHeight
+// setting, and popupScale sizes the text and the box.
 PanelWindow {
   id: win
 
   required property var pilot
   readonly property int maxShown: 2
-  readonly property int cardW: 520
+  readonly property real textScale: pilot.popupScale
+  readonly property int cardW: Math.round(520 * textScale)
   property int nextId: 1
 
   visible: items.count > 0 || fadeTail.running
@@ -24,9 +26,9 @@ PanelWindow {
   anchors.top: true
   anchors.left: true
   margins.top: Math.round(posY)
-  margins.left: Math.round(posX)
+  margins.left: Math.round(Math.max(0, Math.min(posX, (screen ? screen.width : 1920) - implicitWidth)))
   implicitWidth: cardW + 16
-  implicitHeight: 260
+  implicitHeight: Math.round(360 * textScale)
   color: "transparent"
   exclusionMode: ExclusionMode.Normal
   WlrLayershell.layer: WlrLayer.Overlay
@@ -43,21 +45,9 @@ PanelWindow {
 
   ListModel { id: items }
 
-  function push(kind, text, ms) {
+  function push(text, ms) {
     if (!pilot.popupsOn) return
-    const until = Date.now() + ms
-    if (kind === "action") {
-      for (let i = 0; i < items.count; i++) {
-        if (items.get(i).kind === "action") {
-          items.setProperty(i, "text", text)
-          items.setProperty(i, "until", until)
-          if (i > 0) items.move(i, 0, 1)
-          expiry.start()
-          return
-        }
-      }
-    }
-    items.insert(0, { uid: nextId++, kind: kind, text: text, until: until })
+    items.insert(0, { uid: nextId++, text: text, until: Date.now() + ms })
     while (items.count > maxShown) items.remove(items.count - 1)
     expiry.start()
   }
@@ -72,19 +62,27 @@ PanelWindow {
   }
 
   function answerMs(text) {
-    return Math.min(20, pilot.popupSeconds + Math.floor(text.length / 80)) * 1000
+    const words = text.split(/\s+/).filter(w => w.length > 0).length
+    return Math.round((pilot.popupSeconds + words / 15) * 1000)
   }
 
   Connections {
     target: win.pilot
-    function onAction(label) { win.push("action", label, 2500) }
     function onDone(ok, summary) {
       const answer = win.cut(summary)
-      if (ok && answer.length > 0) win.push("answer", answer, win.answerMs(answer))
-      else if (!ok) win.push("error", summary.length > 0 ? summary : win.pilot.agentTitle + " did not finish the task.", win.pilot.popupSeconds * 1000)
+      if (ok && answer.length > 0) win.push(answer, win.answerMs(answer))
     }
-    function onFailed(source, message) { win.push("error", message, win.pilot.popupSeconds * 1000) }
     function onPopupsOnChanged() { if (!win.pilot.popupsOn) items.clear() }
+  }
+
+  // Test hook: `quickshell -p DIR ipc call popups shown` -> the texts on screen as a JSON list, newest first.
+  IpcHandler {
+    target: "popups"
+    function shown(): string {
+      const out = []
+      for (let i = 0; i < items.count; i++) out.push(items.get(i).text)
+      return JSON.stringify(out)
+    }
   }
 
   // Runs only while a popup shows.
@@ -134,47 +132,45 @@ PanelWindow {
 
     delegate: Rectangle {
       id: pop
-      required property string kind
       required property string text
-      readonly property bool isError: kind === "error"
-      readonly property bool isAnswer: kind === "answer"
 
+      readonly property real padX: Math.round(15 * win.textScale)
+      readonly property real padY: Math.round(10 * win.textScale)
       anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
-      width: Math.min(win.cardW, body.implicitWidth + (tag.visible ? tag.width + 10 : 0) + 30)
+      width: Math.min(win.cardW, body.implicitWidth + tag.width + 10 + 2 * padX)
       // The same padding above and below: Qt puts the extra space of a line height under each line, the last too.
       readonly property real leading: body.lineCount > 0 ? body.implicitHeight / body.lineCount * (1 - 1 / body.lineHeight) : 0
-      height: Math.max(36, body.implicitHeight - leading + 20)
+      height: Math.max(Math.round(36 * win.textScale), body.implicitHeight - leading + 2 * padY)
       radius: Theme.radius
       color: Theme.glass
       border.width: 1
-      border.color: isError ? Theme.errorLine : isAnswer ? Theme.accentLine : Theme.border
+      border.color: Theme.accentLine
 
       Text {
         id: tag
-        visible: pop.kind !== "action"
-        x: 15
-        y: 10
-        text: pop.isError ? "Error" : win.pilot.agentTitle
+        x: pop.padX
+        y: pop.padY
+        text: win.pilot.agentTitle
         textFormat: Text.PlainText
-        color: pop.isError ? Theme.error : Theme.accent
+        color: Theme.accent
         font.family: Theme.font
-        font.pixelSize: 12
+        font.pixelSize: Math.round(12 * win.textScale)
         font.weight: Font.DemiBold
       }
 
       Text {
         id: body
-        x: tag.visible ? tag.x + tag.width + 10 : 15
-        y: 10
-        width: Math.min(implicitWidth, win.cardW - x - 15)
+        x: tag.x + tag.width + 10
+        y: pop.padY
+        width: Math.min(implicitWidth, win.cardW - x - pop.padX)
         text: pop.text
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
-        maximumLineCount: pop.isAnswer ? 6 : 2
+        maximumLineCount: 6
         elide: Text.ElideRight
-        color: pop.isError ? Theme.error : pop.isAnswer ? Theme.text : Theme.dim
+        color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * win.textScale)
         lineHeight: win.pilot.lineHeight
       }
 

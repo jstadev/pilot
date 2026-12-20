@@ -7,62 +7,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { checkCommand, classify, setPlatform } from '../src/safety.js';
 import { redact } from '../src/redact.js';
 import { Memory } from '../src/memory.js';
 import { Web, listenerUids } from '../src/web.js';
 import { buildManifest, signedCommit } from '../src/update.js';
 
-const H = os.homedir();
-const verdict = (name, input, ctx = {}) => { const r = classify(name, input, ctx); return r?.deny ? 'deny' : r?.ask ? 'ask' : 'allow'; };
-
-test('N1: login files, histories and key stores are denied for Read, Grep, Glob and shell words', () => {
-  const files = ['~/.git-credentials', '~/.npmrc', '~/.pypirc', '~/.pgpass', '~/.vault-token', '~/.config/rclone/rclone.conf',
-    '~/.local/share/keyrings/login.keyring', '~/.config/gcloud/credentials.db', '~/.terraform.d/credentials.tfrc.json',
-    '~/.bash_history', '~/.zsh_history', '~/.local/share/fish/fish_history', '~/.python_history', '~/.node_repl_history',
-    '~/.psql_history', '~/.mysql_history', '~/.config/hub', '~/.config/op/config', '~/.password-store/x.gpg',
-    '~/.thunderbird/p/logins.json', '~/.config/Signal/config.json', '~/.local/share/TelegramDesktop/tdata/key_datas',
-    '~/.azure/msal_token_cache.json', '~/.oci/config', '~/.config/doctl/config.yaml', '~/.cargo/credentials.toml',
-    '~/.gem/credentials', '~/.m2/settings.xml', '~/.config/Bitwarden CLI/data.json', '~/notes/vault.kdbx',
-    '/home/user/cert.p12', '/home/user/cert.pfx', '/home/user/tls/server.key'];
-  for (const f of files) {
-    assert.equal(verdict('Read', { file_path: f }), 'deny', `Read ${f}`);
-    assert.ok(checkCommand(`cat ${f}`), `cat ${f}`);
-  }
-  assert.equal(verdict('Glob', { pattern: '~/.git-cred*' }), 'deny');
-  assert.equal(verdict('Grep', { pattern: 'x', path: '~/.config/rclone' }), 'deny');
-  assert.ok(checkCommand('cat ~/.vault-tok?n'));
-  // The symlink form: a link in /tmp to ~/.pgpass reads the same file.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reaudit-'));
-  try {
-    fs.symlinkSync(path.join(H, '.pgpass'), path.join(dir, 'p'));
-    assert.equal(verdict('Read', { file_path: path.join(dir, 'p') }), 'deny');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('N4: Windows forms (Git Bash /c/, \\\\?\\, any case) are denied with path.win32 and home C:\\Users\\petro', () => {
-  setPlatform({ path: path.win32, home: 'C:\\Users\\petro', platform: 'win32', tmp: 'C:\\Users\\petro\\AppData\\Local\\Temp' });
-  try {
-    for (const c of ['cat /c/Users/petro/AppData/Local/Pilot/ui.key', 'cat /c/Users/petro/.aws/credentials',
-      'type C:\\Users\\PETRO\\.AWS\\credentials', 'cat /cygdrive/c/users/petro/.git-credentials']) assert.ok(checkCommand(c, 'C:\\Users\\petro'), c);
-    const cwd = 'C:\\Users\\petro';
-    for (const f of ['C:\\Users\\PETRO\\.AWS\\credentials', '\\\\?\\C:\\Users\\petro\\.aws\\credentials', '\\\\.\\c:\\users\\petro\\.ssh\\id_ed25519',
-      '/c/Users/petro/.aws/credentials', 'c:/USERS/petro/appdata/roaming/mozilla/firefox/p/logins.json']) {
-      assert.equal(verdict('Read', { file_path: f }, { cwd }), 'deny', f);
-    }
-    assert.equal(verdict('Write', { file_path: 'c:\\users\\petro\\appdata\\roaming\\microsoft\\windows\\start menu\\programs\\startup\\x.bat' }, { cwd }), 'deny');
-    assert.equal(verdict('Write', { file_path: '/c/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/x.bat' }, { cwd }), 'deny');
-    assert.equal(verdict('Write', { file_path: 'C:\\Users\\petro\\proj\\a.txt' }, { cwd: 'C:\\Users\\petro\\proj' }), 'allow');
-  } finally { setPlatform(); }
-});
-
-test('Minor: option words that hold a path go through the path check', () => {
-  for (const c of [`grep -f${H}/.aws/credentials x`, 'grep --file=~/.ssh/x y', 'curl -K~/.netrc https://e.example', `sort -o${H}/.pgpass x`]) {
-    assert.ok(checkCommand(c), c);
-    assert.equal(verdict('Bash', { command: c }), 'deny', c);
-  }
-  assert.equal(checkCommand('grep -rn foo src'), null);
-});
 
 test('finding 8: password, key, token and PIN words of every Pilot language are redacted', () => {
   for (const [t, label] of [['passwort: Hunter2!x', 'passwort: '], ['contraseña: abc123', 'contraseña: '], ['mot de passe : Zx9!pp', 'mot de passe : '],

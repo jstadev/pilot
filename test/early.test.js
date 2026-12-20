@@ -9,6 +9,7 @@ import { Voice, complete, sameRequest } from '../src/voice.js';
 import { Agent } from '../src/agent.js';
 import { createAgent } from '../src/providers/index.js';
 
+const noAt = (list) => { for (const e of list) assert.equal(typeof e.at, 'number'); return list.map(({ at, from, ...rest }) => rest); };
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const tmp = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-early-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 
@@ -57,12 +58,13 @@ test('voice: two agreeing live texts in one pause go out early once; the final c
   assert.deepEqual(early, []);
   rec.emit('partial', { text: 'open the weather in Chania.' });
   rec.emit('partial', { text: 'Open the weather in Chania.' });
-  assert.deepEqual(early, [{ text: 'open the weather in Chania.', tag: { mode: 'agent' } }]);
+  assert.deepEqual(noAt(early), [{ text: 'open the weather in Chania.', tag: { mode: 'agent' } }]);
   // The VAD ends the part; its final says what the early text was.
   voice.feed(quiet(8));
   assert.equal(rec.ended, true);
   rec.emit('final', { text: 'Open the weather in Chania.' });
-  assert.deepEqual(finals, [{ text: 'Open the weather in Chania.', engine: 'local', tag: { mode: 'agent' }, early: 'open the weather in Chania.' }]);
+  assert.equal(typeof finals[0].from, 'number');
+  assert.deepEqual(noAt(finals), [{ text: 'Open the weather in Chania.', engine: 'local', tag: { mode: 'agent' }, early: 'open the weather in Chania.' }]);
   // The next part starts without an early text.
   voice.feed(loud(5));
   voice.feed(quiet(8));

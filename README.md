@@ -132,8 +132,8 @@ SPEC.md     control socket protocol, events and settings
 
 ## Security
 
-The agent can act on your computer with full permission: it asks you nothing. Pilot checks every action against a list of
-blocked actions before it runs. The agent shell is on by default and runs in a sandbox. [SECURITY.md](SECURITY.md) lists the known limits and tells you how to report a
+The agent can act on your computer with full freedom: it asks you nothing and Pilot blocks no action. The agent shell is
+on by default and runs with no sandbox. You stop the agent with Stop. [SECURITY.md](SECURITY.md) lists the known limits and tells you how to report a
 vulnerability.
 
 ## Credits

@@ -190,7 +190,7 @@ test('real round trip: the AT-SPI script runs and reports a missing bus or modul
   await assert.rejects(els.list('own'), /accessibility bus|AT-SPI for Python|python3 is not installed/);
 });
 
-test('agent tools: elements_list and element_act check input, safety and reach the elements', async () => {
+test('agent tools: elements_list and element_act check input and reach the elements', async () => {
   const actions = [];
   const exec = async (cmd, argv) => (argv[2] === 'probe' ? '{"ok":true}' : argv[2] === 'list' ? fixture('linux') : '{"ok":true}');
   const desk = linuxDesk();
@@ -207,10 +207,9 @@ test('agent tools: elements_list and element_act check input, safety and reach t
     const press = await call('element_act', { id: 1, action: 'press' });
     assert.equal(press.content[0].text, 'Pressed #1 button "Press me".');
     assert.equal(actions.at(-1).label, 'Press button "Press me" on your screen');
-    const blocked = await call('element_act', { id: 2, action: 'set_text', text: 'sudo rm -rf ~' });
-    assert.equal(blocked.isError, true);
-    assert.match(blocked.content[0].text, /Pilot safety rule/);
-    assert.match(actions.at(-1).label, /^Blocked:/);
+    const typedText = await call('element_act', { id: 2, action: 'set_text', text: 'sudo rm -rf ~' });
+    assert.notEqual(typedText.isError, true);
+    assert.doesNotMatch(actions.at(-1).label, /^Blocked:/);
     const noText = await call('element_act', { id: 2, action: 'set_text' });
     assert.match(noText.content[0].text, /set_text needs text/);
     for (const bad of [{ id: 0, action: 'press' }, { id: 1.5, action: 'press' }, { id: 1, action: 'delete' }, { id: '1', action: 'press' },

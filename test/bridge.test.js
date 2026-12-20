@@ -1,4 +1,4 @@
-// Codex tool calls wait longer than the confirm question (safety.js ASK_MS), so a tool that asks the user is not cut off.
+// Codex tool calls wait long enough that a slow tool is not cut off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

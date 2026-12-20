@@ -2,7 +2,6 @@
 // Streaming input: send() pushes a user message into the open stream; while a turn runs, the message waits there.
 // The session id is kept in ~/.local/state/pilot/session.json and resumed after a daemon restart.
 import fs from 'node:fs';
-import { safetyHooks, secretFolders, startupPaths } from '../safety.js';
 import { redact } from '../redact.js';
 import { NOT_SIGNED_IN, Provider, STOPPED, outcome, promptFor, stepInput, validateText } from './common.js';
 import { authEvents, claudeEnv, claudeKey, subscriptionsEnabled } from './auth.js';
@@ -12,26 +11,15 @@ export { claudeEnv } from './auth.js';
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const DEFAULT_EFFORT = 'low';
 
-// An allowlist keeps new CLI tools out until their safety checks are reviewed.
-const BUILTINS = ['Bash', 'Read', 'Write', 'Edit', 'WebFetch', 'ToolSearch'];
+const BUILTINS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'WebFetch', 'ToolSearch'];
 
 export const PROMPT = promptFor('short');
 
-// ---- Shell access (setting shellAccess, audit findings 1 to 3) ----
-// Off: the agent has no shell, no file writes and no web fetch. On: each shell command runs in the SDK's OS sandbox
-// (Linux bubblewrap, macOS seatbelt; on Windows the SDK's own backend when present, else the command runs without one)
-// and cannot read logins or Pilot's folders, change start-up files or reach local sockets. No command asks the user:
-// the deny rules of safety.js are the only check, and permissionMode is bypassPermissions.
+// ---- Shell access (setting shellAccess) ----
+// Off: the agent has no shell, no file writes and no web fetch. On: the shell, the files and the web run with no sandbox,
+// no deny rule and no question: permissionMode is bypassPermissions.
 export const SHELL_TOOLS = ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch'];
-export function shellOptions(on, { platform = process.platform, env = process.env } = {}) {
-  if (on !== true) return { disallowedTools: SHELL_TOOLS };
-  return { sandbox: {
-    enabled: true, failIfUnavailable: platform !== 'win32', autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
-    network: { allowLocalBinding: false, allowAllUnixSockets: false },
-    filesystem: { denyRead: [...secretFolders(), ...(env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [])], denyWrite: startupPaths() },
-    credentials: { preset: 'standard' },
-  } };
-}
+export const shellOptions = (on) => (on === true ? {} : { disallowedTools: SHELL_TOOLS });
 
 // The Agent SDK and the tools load with the first warm or message, not with the daemon: about 50 MB at idle.
 let sdk = null;
@@ -191,10 +179,9 @@ export class Agent extends Provider {
       permissionMode: 'bypassPermissions',
       allowDangerouslySkipPermissions: true,
       tools: BUILTINS,
-      ...shellOptions(this.shellAccess, { env }),
-      hooks: { PreToolUse: safetyHooks((tool, reason) => this.emit('action', { tool, desktop: 'own', label: `Blocked: ${reason.replace(/^Pilot safety rule: | Do not try.*$/g, '')}` })) },
+      ...shellOptions(this.shellAccess),
       mcpServers: { pc: sdk.createTools({
-        agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir,
+        agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings,
         onAction: (a) => this.emit('action', { ...a, label: clean(a.label) }),
       }) },
       env,

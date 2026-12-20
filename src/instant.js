@@ -1,6 +1,6 @@
 // Instant commands: common spoken commands of agent mode run at once, with no model call.
 // A strict grammar for the whole utterance, in Greek and English. Anything that does not match whole returns null and
-// goes to the agent as before. A match runs through the safety rules of the agent tools and the platform desk of the
+// goes to the agent as before. A match runs on the platform desk of the
 // user's screen, and shows in the feed like an agent action.
 // Ported from freefall (MIT): src/freefall/instant.py (grammar, task words, repeat), act/keys.py (spoken key names),
 // open_links.py and tlds.py (a bare name opens as a site only when its top-level domain is real).
@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { keyArgs } from './desk.js';
 import { nutKeys } from './platform/native.js';
-import { checkTool } from './safety.js';
 import { instant as packInstant, pack } from './lang/index.js';
 
 // A longer utterance is never one command.
@@ -443,9 +442,6 @@ export function findApp(apps, name, { exact = false } = {}) {
 
 // ---- Running ----
 
-// The safety rules of the agent tools (src/safety.js), through this one call: the reason a step is denied, or null.
-const denied = (step) => checkTool('mcp__pc__' + step.tool, step.input) || null;
-
 // desk: the platform desk (src/platform/index.js). onAction({ tool, desktop, label }): the feed shows it like an agent
 // action. onError(message): a step that failed. apps: () => the installed apps (tests). web: the browser tools of the
 // user's screen ({ open(desktop, url, opts) }; default: the shared Web of this desk, src/tools.js). now: the clock (tests).
@@ -500,9 +496,7 @@ export function createInstant({ desk, os: system = desk?.os ?? process.platform,
     if (m?.repeat) step = last && now() - last.at <= REPEAT_MS ? (m.repeat === 1 ? last.step : half(last.step)) : null;
     else if (m?.app) step = app(m);
     else step = m;
-    // A step the safety rules deny goes to the agent: it knows the rules and finds a safe way or says why not
-    // (e.g. "open chrome" is the web tools' browser there).
-    if (!step || denied(step)) { last = null; return false; }
+    if (!step) { last = null; return false; }
     if (!m.repeat) last = { step, at: now() };
     else last.at = now();
     onAction({ tool: step.tool, desktop: 'user', label: `${step.label} on your screen` });

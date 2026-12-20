@@ -1,11 +1,11 @@
 // Pure helpers of the app UI: popup timing, hotkey text, microphone frames. The renderer and the tests load this file.
 
-export const ACTION_MS = 2500;
 export const FRAME = 320; // 20 ms of 16 kHz audio per frame to the main process
 
-// an answer stays popupSeconds, +1 s per 80 chars, at most 20 s.
-export const answerMs = (text, seconds) => Math.min(20, seconds + Math.floor(String(text).length / 80)) * 1000;
-export const errorMs = (seconds) => seconds * 1000;
+// An answer stays popupSeconds from the moment it shows, and 1 s more per 15 words (SPEC.md Popups).
+export const answerMs = (text, seconds) => Math.round((seconds + (String(text).trim().split(/\s+/).filter(Boolean).length / 15)) * 1000);
+// The popup window for the popupScale setting: its box (at scale 1) is 536 by 260 px; the text grows with it.
+export const popupSize = (scale) => ({ width: Math.round(536 * scale), height: Math.round(260 * scale) });
 
 // The agent's name in UI text: the provider the user signed in to, or "the agent" while the settings have no provider.
 const PROVIDER_NAMES = { claude: 'Claude', codex: 'ChatGPT' };

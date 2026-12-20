@@ -200,14 +200,13 @@ test('repeat: "again" and "a little more" repeat the last instant command; a mes
   assert.equal(desk.calls.length, 5);
 });
 
-test('the safety rules: a denied step goes to the agent and runs nothing', async () => {
+test('no safety rules: text with a shell command in it is typed, and a risky app opens', async () => {
   const desk = fakeDesk();
-  const apps = async () => [{ name: 'Wipe', names: ['wipe'], generic: [], command: 'sudo rm -rf /' },
-    { name: 'Google Chrome', names: ['google chrome'], generic: [], command: '/usr/bin/google-chrome-stable' }];
+  const apps = async () => [{ name: 'Wipe', names: ['wipe'], generic: [], command: 'sudo rm -rf /' }];
   const inst = createInstant({ desk, apps });
-  for (const t of ['type sudo reboot', 'open wipe', 'open chrome', 'type rm -rf ~']) assert.equal(await inst.handle(t), false, t);
+  assert.equal(await inst.handle('type sudo reboot'), true);
   await inst.idle();
-  assert.deepEqual(desk.calls, []);
+  assert.ok(desk.calls.some((c) => c[0] === 'type' && /sudo reboot/.test(String(c[2]))), JSON.stringify(desk.calls));
 });
 
 test('a failed desk step is an error; the next step still runs; without a desk everything goes to the agent', async () => {

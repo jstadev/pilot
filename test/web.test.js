@@ -67,7 +67,7 @@ test('tools: web tools reach Web with "user" as the default desktop', async () =
     open: async (d, url, o) => { calls.push(['open', d, url, o]); return `Title: T\nURL: ${url}\n\n- link "x" [ref=e2]`; },
     click: async (d, ref) => { calls.push(['click', d, ref]); return 'after'; },
     evaluate: async (d, js) => { calls.push(['eval', d, js]); return '"v"'; },
-    // The safety check reads the element first (src/safety.js): here a plain link.
+    // The click label reads the element first: here a plain link.
     page: async () => ({ url: () => 'https://example.com/' }),
     locator: () => ({ evaluate: async () => ({ tag: 'a', name: 'x', editable: false }) }),
   };

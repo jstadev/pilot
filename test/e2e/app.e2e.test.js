@@ -261,7 +261,7 @@ test('dictation: a spoken clip becomes a final part with the installed model, no
   } finally { await quit(app); }
 });
 
-test('panel: a typed message without a sign-in opens the sign-in step and a plain popup', opts, async () => {
+test('panel: a typed message without a sign-in opens the sign-in step and shows no error popup', opts, async () => {
   const dir = home({ firstRunDone: true });
   const app = await launch(dir);
   try {
@@ -274,9 +274,8 @@ test('panel: a typed message without a sign-in opens the sign-in step and a plai
     await panel.getByLabel('Message').press('Enter');
     await panel.locator('.item.you', { hasText: 'What time is it?' }).waitFor();
     await view(app, 'firstrun', 15000);
-    const popups = await view(app, 'popups', 30000);
-    await popups.locator('.pop.error').first().waitFor({ timeout: 30000 });
-    assert.equal(await popups.locator('.pop.error').first().textContent(), 'Sign in to Claude to continue.');
+    // The failure goes to the sign-in step and the feed, never to a popup: the popups window stays closed.
+    assert.ok(!app.windows().some((w) => w.url().includes('view=popups')), 'no popups window for a failure');
     // No raw provider text in the feed.
     const feed = await panel.locator('.feed').textContent();
     assert.doesNotMatch(feed, /\/login|authentication_error|401/);

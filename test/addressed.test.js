@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addressed, insertAnswer } from '../src/addressed.js';
+import { addressed, insertAnswer, turnEnd, smallTalk } from '../src/addressed.js';
 
 // Real requests: every one goes to the agent.
 const REQUESTS = [
@@ -64,4 +64,20 @@ test('insert the last answer phrases', () => {
     assert.equal(insertAnswer(t), true, t);
   }
   for (const t of ['insert that file into the folder', 'type hello', 'what was the answer', 'γράψε ένα email']) assert.equal(insertAnswer(t), false, t);
+});
+
+// The end of a turn: a part that reads as complete goes after a short silence, a part that needs more waits longer.
+test('turnEnd: complete requests, open fragments, Greek and English', () => {
+  const complete = ['Άνοιξε το Gmail.', 'Open the spreadsheet with the December sales and tell me the total revenue.', 'Τι καιρό θα κάνει αύριο;',
+    'Κάνε τη γραμματοσειρά της απάντησής σου.', '50% μεγαλύτερη.', 'Κλείσε όλες τις καρτέλες εκτός από το Gmail', 'Open the downloads folder',
+    'ναι', 'stop', 'Go back.', 'Το πρόβλημα είναι ότι δεν ανοίγει.'];
+  const open = ['Κάνε το', 'Make it', 'και', 'Κάνε τη γραμματοσειρά της', 'Open the spreadsheet and', 'Βρες μου τα', 'Άνοιξε', 'Gmail',
+    'Κάνε το…', 'Open the...', '', '   ', 'η σελίδα', 'μεγαλύτερη'];
+  assert.deepEqual(complete.filter((t) => turnEnd(t) !== 'complete'), []);
+  assert.deepEqual(open.filter((t) => turnEnd(t) !== 'open'), []);
+});
+
+test('smallTalk: thanks and okay only', () => {
+  for (const t of ['Thank you.', 'Thanks!', 'Ευχαριστώ.', 'Ευχαριστώ πολύ', 'οκ', 'OK', 'Εντάξει.', 'Okay, great', 'thank you very much']) assert.equal(smallTalk(t), true, t);
+  for (const t of ['Thank you, now open Gmail', 'Open the settings', 'ναι', 'όχι', 'Ευχαριστώ, κλείσε το παράθυρο', '', 'you', 'ok open it']) assert.equal(smallTalk(t), false, t);
 });

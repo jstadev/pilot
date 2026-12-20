@@ -38,7 +38,6 @@ src/type.js          dictate mode: type text into the focused window
 src/agent.js         agent session  -> class Agent (EventEmitter)
 src/tools.js         in-process MCP server: desktop tools for Claude
 src/desk.js          both desktops: "own" (headless sway) and "user" (Hyprland); screenshots, input, peek frames
-src/safety.js        PreToolUse deny rules
 shell/shell.qml      Quickshell overlay: widget, agent cursor, peek panel (+ shell/*.qml components)
 deploy/*.service     systemd user units: pilot.service, pilot-desk.service, pilot-shell.service
 deploy/sway.conf     config of the agent's own desktop
@@ -105,9 +104,22 @@ Events (daemon -> subscribed clients):
   and no listening; the next turn resumes the session. A request after 30 idle minutes starts a new session. A session
   whose last model call read more than 20,000 input tokens also starts new when the next request comes more than
   5 minutes (the prompt cache life) after the last turn.
-- Early start (agent mode): when the live text of a part already reads as a complete request, Voice emits `early` and
-  the request goes to the agent before the pause ends the part. Its final then goes only when the request changed: it
-  replaces the early turn (`agent.replace`: one interrupt, the whole request sent again). An unchanged final sends nothing.
+- Early start (agent mode): when the live text of a part already reads as a complete request, Voice emits `early`. The
+  request waits for the end of the turn (below) and goes to the agent without waiting for the final of its part. The final
+  then goes only when the request changed: it replaces the early turn (`agent.replace`: one interrupt, the whole request
+  sent again). An unchanged final sends nothing.
+- One utterance, one request (v6, agent mode). A part ends at a short pause (the cut for speech to text), but the request
+  does not end there. Voice gives each `early` and `final` the time `at` (ms epoch, when the speaker stopped) and the
+  final also `from` (when the part began). The daemon sends a request after silence counted from `at`: 450 ms when the
+  text reads as complete (a recognizer mark, or a verb or question with enough words, `turnEnd` in src/addressed.js),
+  1.4 s when it needs more (an article, a conjunction, a lone word, "κάνε το"). It sends nothing while Voice is in the
+  state `speech` or `transcribing`, for 8 s at most. Parts that wait together go as one request. A part that begins within
+  6 s of the end of the part before it, while the agent still runs that request, is the same request: the daemon calls
+  `agent.replace` with the joined text, so the session history stays one. Thanks and okay ("Thank you", "Ευχαριστώ",
+  "οκ") start no turn and join no request while a task runs. Instant commands (src/instant.js) still run at once, in
+  parallel, and are not part of the joined text. A part without `at` (a caller with no speech timing) goes at once.
+  Stop (a stop word, the `stop` command, `new`) drops the request that waits. The numbers are `TURN` in src/addressed.js;
+  `createDaemon` takes a `turn` option to change them (tests).
 - Browser tools (`web_*`, `show`) drive a visible Chrome on the user's screen (profile `~/.local/state/pilot/chrome-user`, CDP
   127.0.0.1:9341) or on the agent's own desktop (profile `~/.local/state/pilot/chrome`, CDP 127.0.0.1:9342) through CDP:
   the user's OS cursor never moves; the agent cursor overlay glides to each element first. Results the user must see go
@@ -134,8 +146,9 @@ Schema, defaults and allowed values (the daemon is the only validator; the widge
 | `keys.dictate` | `SUPER + ALT + D` | same |
 | `keys.stop` | `SUPER + ALT + X` | same. Not Escape or F1-F12: the Wayland shortcut portal sends no trigger for them. |
 | `keys.peek` | `SUPER + ALT + P` | same |
-| `popups` | `true` | boolean: show popups of actions and answers |
-| `popupSeconds` | `5` | integer 2..20: how long an answer popup stays (actions stay 2.5 s) |
+| `popups` | `true` | boolean: show the answer popup |
+| `popupSeconds` | `5` | integer 2..20: how long an answer popup stays, from the moment it shows, plus 1 s per 15 words of the answer |
+| `popupScale` | `1.5` | 1.0 is the old size; 0.8 to 2.0, step 0.1 (group Appearance, label "Popup text size"): the scale of the text of the answer popup and of its box. A change applies at once |
 | `pill` | `always` | `always`, `active` (the pill hides when the mic is off and Claude is idle, 4 s after the last event) |
 
 Control socket additions:
@@ -152,10 +165,11 @@ Control socket additions:
 `keys.*` -> the daemon rewrites the marked Pilot block in `~/.config/hypr/bindings.lua` (Hyprland reloads it);
 `mode` -> also the current mode; `popups`, `popupSeconds`, `pill` -> widget only.
 
-Popups (widget only, from existing events): an `action` label shows as one status line that replaces the previous
-one and fades 2.5 s after the last action; `done` with ok true shows its `summary` as the answer popup for
-`popupSeconds` (+1 s per 80 chars, max 20 s); a failed `done` or an `error` shows in red for `popupSeconds`.
-`agent_text` (Claude's narration) never pops up. Popups take no input (clicks go through).
+Popups (widget only, from existing events): a popup shows only the result of a request, which is the `summary` of a
+`done` with ok true (the last text of the agent). It stays `popupSeconds` from the moment it shows, plus 1 s per 15 words.
+Nothing else pops up: no `agent_text` (the agent's words during a turn), no `action`, no failed `done`, no `error`. Those
+stay in the feed and the log (`pilot tail`). The pill line follows the same rule: it shows the words of the user and
+the answer. `popupScale` sizes the text and the box of the popup, live. Popups take no input (clicks go through).
 
 ## v0.4 memory (src/memory.js)
 
@@ -203,7 +217,7 @@ New settings (validation in `src/settings.js` only; a file without them loads un
 | `voiceRate` | `1.0` | 0.8 to 1.5, step 0.1 |
 | `voiceVolume` | `1.0` | 0.1 to 1.0, step 0.1: the loudness of the voice reply |
 | `mainScreen` | `"auto"` | string: `auto` or a monitor name such as `DP-1`. The monitor the agent looks at and works on when a tool names none. `auto`: the monitor that had the focus when the daemon started, else the one at 0,0. A name that is not connected falls back to `auto`. A change applies to the next tool call |
-| `shellAccess` | `true` | boolean. `false`: the agent has no shell, no file writes and no web fetch (the tools `Bash`, `Write`, `Edit`, `NotebookEdit`, `WebFetch` are off). `true`: each shell command runs in the SDK's OS sandbox (Linux bubblewrap, macOS seatbelt; Windows: the SDK's own backend when present), cannot read logins or Pilot's folders, change start-up files or reach local sockets, and no command asks the user. A change starts a new agent (the running turn ends) |
+| `shellAccess` | `true` | boolean. `false`: the agent has no shell, no file writes and no web fetch (the tools `Bash`, `Write`, `Edit`, `NotebookEdit`, `WebFetch` are off). `true`: the shell, the files and the web run with no sandbox and no deny rule, and no command asks the user. A change starts a new agent (the running turn ends) |
 | `dictationStyle` | `clean` | `clean` (fillers out, spoken punctuation and numbers), `verbatim` (as spoken), `polish` (clean, then a grammar-only fix by `providers.complete` of the set provider; late (1.2 s), failed or changed meaning types the clean text) |
 | `instantCommands` | `true` | boolean: common commands (scroll, tabs, zoom, keys, open an app or a site) run at once with no model call (`src/instant.js`); `false` sends every request to the agent |
 | `speechEngine` | `local` | `local`, `cloud` |
@@ -223,7 +237,7 @@ options at once; a running mic restarts with them (the open part keeps its engin
 
 `options` of the `settings` event carries a `{value,label}` list for every key except `keys.*`, `popups`, `voiceReply`, `cloudUrl`, `cloudToken`
 and the number keys; `model` lists the models of the set provider, `voice` and `voiceEl` list `auto` and the installed
-voices of their language. Each number key (`popupSeconds`, `lineHeight`, `voiceRate`, `voiceVolume`) carries
+voices of their language. Each number key (`popupSeconds`, `popupScale`, `lineHeight`, `voiceRate`, `voiceVolume`) carries
 `{ min, max, step }` instead, so every UI builds its stepper from it: `{min:2,max:20,step:1}`, `{min:1.2,max:2,step:0.1}`,
 `{min:0.8,max:1.5,step:0.1}`, `{min:0.1,max:1,step:0.1}`. The `settings` event also carries `schema` (every key with
 `key`, `type`, `group`, `label`, `help`, and `secret` for the token) and `groups` (the group names in order), so a UI
@@ -300,18 +314,21 @@ Privacy: the feed, popups, `agent_text`, `done` summaries, `action` labels, erro
 (keys, tokens, passwords, card numbers and more become `[redacted]`). It is the one redact of the app; the confirm
 question uses it too. The agent CLIs run with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
-## Safety (src/safety.js)
+## Agent freedom and privacy
 
-Pilot asks the user nothing. Installing Pilot gives the agent full permission: Claude runs with `permissionMode:
-bypassPermissions`, and no tool call, command, file write, web fetch or desktop action waits for an answer. There is no
-`confirm` event or command and no confirmation pill. The user stops the agent with Stop, `new` or Escape twice.
+Pilot asks the user nothing and blocks nothing. The agent has full freedom and full permission: Claude runs with
+`permissionMode: bypassPermissions` and no sandbox, and no tool call, command, file read or write, web fetch or desktop
+action is denied or waits for an answer. It may read and change Pilot's own folders and config. There is no deny rule,
+no `confirm` event or command and no confirmation pill. The user stops the agent with Stop, `new` or Escape twice.
 
-Every agent action is still checked in code before it runs, for both providers: the Claude hook (Bash, Read, Write,
-Edit, ...) and the `mcp__pc__*` tools. Two outcomes:
-- **deny**: never runs, and the agent gets the reason (sudo, wide deletes, disk erase, fork bomb, downloaded scripts,
-  logins and keys, the control socket, Pilot's own folders and start-up files, local addresses, ...). The line a Return
-  runs in a terminal (the text typed since the last Return joined with the new text) gets the deny rules.
-- **allow**: everything else.
+The agent tool `pilot_settings` (src/tools.js) changes Pilot itself when the user asks. Action `list` gives each setting
+with its value, its allowed values or range and its help. Action `set` takes `key` and `value`, reads a number or a
+boolean written as text the way `pilot set` does, validates it with `src/settings.js` and applies it at once through the
+code of the `set` command. A bad key or value is refused with the sentence of `set`. `cloudToken` is never listed and the
+agent cannot set it. `provider`, `shellAccess` and `baseUrl` start a new agent, which ends the running turn.
+
+The prompt (src/providers/common.js) tells the agent to do what the user asks with no refusal, to work in the user's open
+browser and never close or replace a tab or page it did not open, and to answer with the result only.
 
 Secrets stay out of logs, events and images: `src/redact.js` masks keys in every text, and password fields are black in
 every image that goes to the model. A password field takes typed text with no question.

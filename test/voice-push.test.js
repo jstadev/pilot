@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { Voice } from '../src/voice.js';
+const noAt = (list) => { for (const e of list) assert.equal(typeof e.at, 'number'); return list.map(({ at, from, ...rest }) => rest); };
 
 function setup(options = {}) {
   const calls = [];
@@ -56,7 +57,7 @@ test('push audio during VAD startup keeps sample offsets, events, part order and
   assert.equal(finals.length, 0);
   calls[0].rec.emit('partial', { text: 'stale' });
   calls[0].rec.emit('final', { text: 'Καλημέρα' });
-  assert.deepEqual(finals, [{ text: 'Καλημέρα', engine: 'local', tag: 'a' }, { text: 'Hello', engine: 'local', tag: 'b' }]);
+  assert.deepEqual(noAt(finals), [{ text: 'Καλημέρα', engine: 'local', tag: 'a' }, { text: 'Hello', engine: 'local', tag: 'b' }]);
   assert.deepEqual(partials, ['live', 'live']);
   assert.ok(levels[0] > 0 && levels[0] < 1);
   assert.ok(events.includes('ready') && events.includes('speech') && events.includes('transcribing'));
@@ -105,7 +106,7 @@ test('cloud push sends a single part to the injected Pilot Cloud client', async 
   voice.start('cloud');
   voice.feed(tone());
   voice.stop();
-  assert.deepEqual(await result, [{ text: 'Καλημέρα', tag: 'cloud', engine: 'cloud' }]);
+  assert.deepEqual(noAt(await result), [{ text: 'Καλημέρα', tag: 'cloud', engine: 'cloud' }]);
   assert.deepEqual(errors, []);
 });
 
@@ -154,7 +155,7 @@ test('a part that Pilot Cloud refuses goes to local speech, and the next part sk
   assert.equal(requests, 2);
   assert.ok(calls[0].samples.length > 0);
   calls[0].rec.emit('final', { text: 'Άνοιξε το YouTube', lang: 'el' });
-  assert.deepEqual(await first, [{ text: 'Άνοιξε το YouTube', tag: 'cloud', engine: 'local', lang: 'el' }]);
+  assert.deepEqual(noAt(await first), [{ text: 'Άνοιξε το YouTube', tag: 'cloud', engine: 'local', lang: 'el' }]);
   assert.deepEqual(errors, []);
   const second = once(voice, 'final');
   voice.start('cloud');

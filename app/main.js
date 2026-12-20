@@ -16,7 +16,7 @@ import { desktopEntry } from './desktop.js';
 import { accelerator, command } from './keys.js';
 import { prefs as openPrefs } from './prefs.js';
 import { updater } from './updates.js';
-import { FRAME, keyLabel, needsSignIn, providerName } from './ui/lib.js';
+import { FRAME, keyLabel, needsSignIn, popupSize, providerName } from './ui/lib.js';
 import { dir, parse, pick, translator } from './ui/i18n.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -82,18 +82,31 @@ const VIEWS = {
   pill: { ...glass, width: 360, height: 44 },
   panel: { ...glass, width: 440, height: 420 },
   settings: { frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, width: 460, height: 620 },
-  popups: { ...glass, width: 536, height: 260, focusable: false, clickThrough: true },
+  popups: { ...glass, ...popupSize(1), focusable: false, clickThrough: true },
   cursor: { ...glass, focusable: false, clickThrough: true, fullscreen: true },
   peek: { frame: false, resizable: true, alwaysOnTop: true, skipTaskbar: true, width: 480, height: 300 },
   firstrun: { frame: true, resizable: false, width: 560, height: 560, autoHideMenuBar: true },
   history: { frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, width: 520, height: 620 },
 };
 
+// The popups window is centred at the top of the screen; its box follows the popupScale setting (SPEC.md).
+const popupScale = () => last.settings?.values.popupScale ?? settingsStore.defaults().popupScale;
+function popupBounds(width) {
+  const area = screen.getPrimaryDisplay().workArea;
+  return { x: Math.round(area.x + (area.width - width) / 2), y: area.y + 10 };
+}
+function fitPopups() {
+  const win = windows.get('popups');
+  if (!win || win.isDestroyed()) return;
+  const size = popupSize(popupScale());
+  win.setBounds({ ...size, ...popupBounds(size.width) });
+}
+
 function place(view, opts) {
   const area = screen.getPrimaryDisplay().workArea, saved = prefs.get('pos.' + view);
   if (view === 'cursor') return screen.getPrimaryDisplay().bounds;
   if (saved) return { x: saved.x, y: saved.y };
-  if (view === 'popups') return { x: Math.round(area.x + (area.width - opts.width) / 2), y: area.y + 10 };
+  if (view === 'popups') return popupBounds(opts.width);
   const y = view === 'pill' ? area.y + area.height - opts.height - 14 : Math.round(area.y + (area.height - opts.height) / 2);
   return { x: Math.round(area.x + (area.width - opts.width) / 2), y };
 }
@@ -105,6 +118,7 @@ function open(view, { show = true } = {}) {
     return win;
   }
   const { clickThrough, fullscreen, ...opts } = VIEWS[view];
+  if (view === 'popups') Object.assign(opts, popupSize(popupScale()));
   win = new BrowserWindow({
     ...(opts.transparent ? {} : { backgroundColor: solidBg() }),
     ...opts, ...place(view, opts), ...(fullscreen ? screen.getPrimaryDisplay().bounds : {}), show: false, title: 'Pilot',
@@ -149,7 +163,8 @@ function signInNeeded(ev) {
 
 // The popups and cursor windows load on their first event, not at start (one renderer process each). The events that
 // come before their page asks for hello wait here, so the first popup or cursor move still shows.
-const LAZY = { popups: (ev) => ['action', 'done', 'error'].includes(ev.ev), cursor: (ev) => ev.ev === 'cursor' && ev.desktop === 'user' };
+// The popups window shows only the answer of a request: a `done` with ok true and a summary. No action, no failure.
+const LAZY = { popups: (ev) => ev.ev === 'done' && ev.ok === true && !!ev.summary, cursor: (ev) => ev.ev === 'cursor' && ev.desktop === 'user' };
 const waiting = new Map(); // view -> events
 // The providers report every failed turn with one plain text (src/providers/common.js STOPPED), so the text cannot say
 // "not signed in". After an agent failure the app asks the provider. The events wait meanwhile and keep their order.
@@ -184,7 +199,7 @@ function dispatch(ev) {
     last.state = ev; pillShown(); trayMenu();
   }
   else if (ev.ev === 'settings') {
-    last.settings = ev; applyTheme(ev.values.theme);
+    last.settings = ev; applyTheme(ev.values.theme); fitPopups();
     if (uiLanguage(ev.values.uiLanguage)) trayMenu();
     bindKeys(ev.values.keys); pillShown();
   }

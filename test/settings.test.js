@@ -14,7 +14,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 test('every key takes its allowed values and refuses the rest', () => {
   const good = {
     lang: ['auto', 'mix', 'el', 'en', 'de', 'zh', 'ja', 'ko', 'ar', 'hi', 'sw', 'jv'], mode: ['agent', 'dictate'], model: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-    effort: ['low', 'medium', 'high'], popups: [true, false], popupSeconds: [2, 5, 20], pill: ['always', 'active'],
+    effort: ['low', 'medium', 'high'], popups: [true, false], popupSeconds: [2, 5, 20], popupScale: [0.8, 1, 1.5, 2], pill: ['always', 'active'],
     'keys.talk': ['SUPER + ALT + SPACE'], 'keys.dictate': ['CTRL + F12'], 'keys.stop': ['SUPER + ALT + SHIFT + PAGE_DOWN'], 'keys.peek': ['ALT + 7'],
     provider: ['claude', 'codex', 'gemini', 'ollama', 'custom'], baseUrl: ['', 'https://api.example.com/v1', 'http://127.0.0.1:11434/v1'], answerLength: ['short', 'normal', 'detailed'], lineHeight: [1.2, 1.6, 2], voiceReply: [true, false], shellAccess: [true, false], mainScreen: ['auto', 'DP-1', 'HDMI-A-1'],
     voice: ['auto', 'el_GR-rapunzelina', 'en-US:amy.low'], voiceEl: ['auto', 'el_GR-rapunzelina-low'], voiceRate: [0.8, 1, 1.5], voiceVolume: [0.1, 0.5, 1], speechEngine: ['local', 'cloud'],
@@ -26,7 +26,7 @@ test('every key takes its allowed values and refuses the rest', () => {
   };
   const bad = {
     lang: ['xx', 'MIX', 'Auto', 'en-US', 'eng', 'jw', '', 1, null], mode: ['auto', true], model: ['opus', 'claude-opus-4'], effort: ['max', 0],
-    popups: ['true', 1, null], popupSeconds: [1, 21, 5.5, '5', NaN], pill: ['never', false],
+    popups: ['true', 1, null], popupSeconds: [1, 21, 5.5, '5', NaN], popupScale: [0.7, 2.1, 1.55, '1.5', NaN, null], pill: ['never', false],
     'keys.talk': ['T', 'SUPER', 'SUPER + ALT', 'SUPER + SUPER + T', 'SUPER + ALT + CTRL + SHIFT + T', 'META + T', 'SUPER + F13',
       'SUPER + ALT + ENTER', 'SUPER ALT T', 'SUPER + T + ALT', '', 5, null, ['SUPER', 'T']],
     provider: ['openai', 'Claude', '', null], baseUrl: ['http://api.example.com/v1', 'ftp://x.com', 'https://u:p@x.com', 5, null], answerLength: ['long', 3], lineHeight: [1.1, 2.1, 1.65, '1.6', NaN, Infinity, null],
@@ -69,10 +69,11 @@ test('numbers come out in tenths; model follows the provider; voice follows the 
 test('options: models of the provider, number steps, and the installed voices', () => {
   assert.deepEqual(options({ ...defaults(), provider: 'codex' }).model, [{ value: 'gpt-6-astra', label: 'GPT-6 Astra' }]);
   const o = options();
-  assert.deepEqual([o.lineHeight, o.voiceRate, o.popupSeconds], [{ min: 1.2, max: 2, step: 0.1 }, { min: 0.8, max: 1.5, step: 0.1 },
-    { min: 2, max: 20, step: 1 }]);
+  assert.deepEqual([o.lineHeight, o.voiceRate, o.popupSeconds, o.popupScale], [{ min: 1.2, max: 2, step: 0.1 }, { min: 0.8, max: 1.5, step: 0.1 },
+    { min: 2, max: 20, step: 1 }, { min: 0.8, max: 2, step: 0.1 }]);
+  assert.equal(defaults().popupScale, 1.5);
   // Every step of a range is a valid value, and one step past each end is not.
-  for (const [key, { min, max, step }] of Object.entries({ lineHeight: o.lineHeight, voiceRate: o.voiceRate, popupSeconds: o.popupSeconds })) {
+  for (const [key, { min, max, step }] of Object.entries({ lineHeight: o.lineHeight, voiceRate: o.voiceRate, popupSeconds: o.popupSeconds, popupScale: o.popupScale })) {
     for (let v = min; v <= max + 1e-9; v += step) assert.ok(!check(key, v).error, `${key} ${v}`);
     assert.ok(check(key, min - step).error && check(key, max + step).error, key);
   }
@@ -108,7 +109,7 @@ test('options carry a plain label for each allowed value; only the provider choi
   for (const values of [defaults(), { ...defaults(), provider: 'codex', model: 'gpt-6-astra' }]) {
     const o = options(values);
     assert.deepEqual(Object.keys(o), ['provider', 'model', 'effort', 'answerLength', 'mode', 'voice', 'voiceEl', 'voiceRate', 'voiceVolume',
-      'lang', 'speechEngine', 'sttModel', 'micDevice', 'dictationStyle', 'historyDays', 'theme', 'lineHeight', 'uiLanguage', 'pill', 'popupSeconds']);
+      'lang', 'speechEngine', 'sttModel', 'micDevice', 'dictationStyle', 'historyDays', 'theme', 'lineHeight', 'uiLanguage', 'pill', 'popupSeconds', 'popupScale']);
     for (const [key, list] of Object.entries(o)) {
       if (!Array.isArray(list)) continue;
       for (const { value, label } of list) {

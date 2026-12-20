@@ -8,23 +8,26 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { openBridge } from '../src/providers/bridge.js';
 import { createTools } from '../src/tools.js';
 
-const blocked = [
-  ['launch', { command: 'sudo true' }],
-  ['type_text', { desktop: 'user', text: 'rm -rf ~' }],
-  ['web_type', { ref: 'e1', text: 'sudo true' }],
-  ['show', { file: '/tmp/.ssh/private.txt' }],
-  ['web_open', { url: 'http://localhost:9399/' }],
+// What the old deny rules blocked: every call now reaches the desk.
+const formerlyBlocked = [
+  ['launch', { command: 'sudo true' }, 'launch'],
+  ['type_text', { desktop: 'user', text: 'rm -rf ~' }, 'type'],
+  ['show', { url: 'http://localhost:9399/' }, 'open'],
 ];
 
-test('the Claude MCP server checks safety inside each handler before any desktop call', async () => {
-  const actions = [];
-  const tools = createTools({ desk: {}, onAction: (a) => actions.push(a) }).instance._registeredTools;
-  for (const [name, input] of blocked) {
+test('nothing is blocked: a call the old rules denied reaches the desk and shows no Blocked label', async () => {
+  const actions = [], reached = [];
+  const desk = { launch: async (...a) => reached.push(['launch', ...a]), type: async (...a) => reached.push(['type', ...a]) };
+  const web = { open: async (...a) => { reached.push(['open', ...a]); return 'Title\n\nsnapshot'; } };
+  const tools = createTools({ desk, web, onAction: (a) => actions.push(a) }).instance._registeredTools;
+  for (const [name, input, via] of formerlyBlocked) {
     const result = await tools[name].handler(await tools[name].inputSchema.parseAsync(input), {});
-    assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /Pilot safety rule/);
-    assert.match(actions.at(-1).label, /^Blocked:/);
+    assert.notEqual(result.isError, true, name);
+    assert.ok(reached.some((r) => r[0] === via), `${name} reached ${via}`);
   }
+  assert.equal(actions.some((a) => /Blocked|safety/i.test(a.label)), false);
+  assert.deepEqual(reached.find((r) => r[0] === 'launch'), ['launch', 'user', 'sudo true']);
+  assert.deepEqual(reached.find((r) => r[0] === 'type'), ['type', 'user', 'rm -rf ~']);
 });
 
 test('real stdio client lists the same tools, validates input and reaches the live desk through the private pipe', async (t) => {
@@ -32,6 +35,7 @@ test('real stdio client lists the same tools, validates input and reaches the li
   const desk = {
     async size() { return { w: 100, h: 100 }; },
     async click(...args) { clicks.push(args); },
+    async type(...args) { clicks.push(['type', ...args]); },
   };
   const bridge = await openBridge({ desk, onAction: (a) => actions.push(a), agentName: 'ChatGPT' });
   t.after(() => bridge.close());
@@ -55,11 +59,9 @@ test('real stdio client lists the same tools, validates input and reaches the li
   assert.match(result.content[0].text, /Clicked at 40,60/);
   assert.deepEqual(clicks, [['user', 40, 60, { button: 'left', double: false }]]);
   assert.match(actions.at(-1).label, /on your screen/);
-  for (const [name, args] of blocked) {
-    const result = await call(name, args);
-    assert.equal(result.isError, true);
-    assert.match(result.content[0].text, /Pilot safety rule/);
-  }
+  // A call the old rules denied runs through the pipe too.
+  assert.notEqual((await call('type_text', { desktop: 'user', text: 'rm -rf ~' })).isError, true);
+  assert.deepEqual(clicks.at(-1), ['type', 'user', 'rm -rf ~']);
   assert.equal((await call('wait', { ms: 1 })).content[0].text, 'Waited 1 ms.');
 });
 

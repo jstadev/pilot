@@ -1,6 +1,6 @@
 // The Pilot UI. One page; ?view= picks the window: pill, panel, settings, popups, cursor, peek, firstrun. It reads the
 // core's events (SPEC.md) and sends control commands through window.pilot (preload.cjs). Text goes in by textContent.
-import { ACTION_MS, MODEL_ID, PROVIDER_GROUPS, answerMs, basic, errorMs, hotkeyFrom, keyLabel, providerError, providerGroup, providerName } from './lib.js';
+import { MODEL_ID, PROVIDER_GROUPS, answerMs, basic, hotkeyFrom, keyLabel, providerError, providerGroup, providerName } from './lib.js';
 import { choice, setting, translator } from './i18n.js';
 import './killswitch.js';
 import './history.js';
@@ -561,40 +561,30 @@ function settingsView() {
 }
 
 // ---- Popups ----
+// Only the answer of a request shows: the `summary` of a `done` with ok true. Actions, the text of the agent during a
+// turn and every failure stay out (the feed and `pilot tail` have them); SPEC.md "Popups".
 function popups() {
   const list = h('div', { class: 'popups' });
   root.append(list);
   const seconds = () => settings?.values.popupSeconds ?? 5;
-  let action = null;
-  function push(kind, text, ms) {
+  const scale = () => { const v = settings?.values.popupScale; if (typeof v === 'number') document.documentElement.style.setProperty('--pop-scale', String(v)); };
+  function push(text, ms) {
     if (settings?.values.popups === false) return;
-    let card = kind === 'action' ? action : null;
-    if (!card) {
-      card = h('div', { class: 'pop ' + kind });
-      if (kind === 'action') action = card;
-    }
-    card.textContent = text;
-    card.classList.remove('gone');
+    const card = h('div', { class: 'pop answer', text });
     list.prepend(card);
     while (list.children.length > 2) list.lastChild.remove();
-    clearTimeout(card.timer);
     card.timer = setTimeout(() => {
       card.classList.add('gone');
-      card.timer = setTimeout(() => { card.remove(); if (card === action) action = null; if (!list.children.length) pilot.call('show', false); }, 300);
+      card.timer = setTimeout(() => { card.remove(); if (!list.children.length) pilot.call('show', false); }, 300);
     }, ms);
     pilot.call('show', true);
   }
   listeners.push((ev) => {
-    if (ev.ev === 'settings') applyLineHeight();
-    if (ev.ev === 'action') push('action', ev.label, ACTION_MS);
-    else if (ev.ev === 'done' && ev.ok && ev.summary) push('answer', ev.summary, answerMs(ev.summary, seconds()));
-    else if (ev.ev === 'done' && !ev.ok) {
-      const name = providerName(settings?.values);
-      push('error', ev.summary || (name ? t('popup.notFinished', { name }) : t('popup.agentNotFinished')), errorMs(seconds()));
-    }
-    else if (ev.ev === 'error') push('error', providerError(ev.message) === 'noTools' ? t('provider.err.noTools') : ev.message, errorMs(seconds()));
+    if (ev.ev === 'settings') { applyLineHeight(); scale(); }
+    else if (ev.ev === 'done' && ev.ok && ev.summary) push(ev.summary, answerMs(ev.summary, seconds()));
   });
   applyLineHeight();
+  scale();
 }
 
 // ---- Agent cursor ----

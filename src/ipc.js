@@ -155,7 +155,7 @@ export class Ipc extends EventEmitter {
   #key;
   #trusted = new WeakSet();
   // A trusted UI may answer a confirm: an in-process client (the Electron bridge, not a socket) or a socket client that
-  // sent the key of this run. The agent's shell cannot read the key: safety.js and its sandbox deny the runtime folder.
+  // sent the key of this run. The agent has no restriction: it can read the key, as the user can.
   trusted(client) { return !(client instanceof net.Socket) || this.#trusted.has(client); }
 
   async start() {

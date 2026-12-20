@@ -12,7 +12,7 @@ import { connect } from '../app/bridge.js';
 import { accelerator, command } from '../app/keys.js';
 import { prefs } from '../app/prefs.js';
 import { desktopEntry } from '../app/desktop.js';
-import { answerMs, basic, BASIC, errorMs, hotkeyFrom, keyLabel, keyName, framer, FRAME, needsSignIn, providerName } from '../app/ui/lib.js';
+import { answerMs, basic, BASIC, popupSize, hotkeyFrom, keyLabel, keyName, framer, FRAME, needsSignIn, providerName } from '../app/ui/lib.js';
 
 const dirs = [];
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-app-')); dirs.push(d); return d; };
@@ -157,11 +157,14 @@ test('the shortcut recorder turns key presses into settings hotkeys', () => {
   assert.equal(keyLabel('SUPER + ALT + PAGE_UP'), 'Super+Alt+Page_up');
 });
 
-test('popup times follow the product spec', () => {
-  assert.equal(answerMs('x'.repeat(10), 5), 5000);
-  assert.equal(answerMs('x'.repeat(160), 5), 7000);
-  assert.equal(answerMs('x'.repeat(5000), 5), 20000);
-  assert.equal(errorMs(8), 8000);
+test('popup time: popupSeconds from the moment it shows, plus 1 s per 15 words', () => {
+  const words = (n) => Array.from({ length: n }, () => 'word').join(' ');
+  assert.equal(answerMs(words(1), 5), 5067);
+  assert.equal(answerMs(words(15), 5), 6000);
+  assert.equal(answerMs(words(45), 5), 8000);
+  assert.equal(answerMs('  ', 5), 5000, 'only blanks count no word');
+  assert.equal(answerMs('Έκλεισα τη σελίδα σύνδεσης που άνοιξα κατά λάθος.', 2), 2533);
+  assert.deepEqual([popupSize(1), popupSize(1.5), popupSize(2)], [{ width: 536, height: 260 }, { width: 804, height: 390 }, { width: 1072, height: 520 }]);
 });
 
 test('the microphone framer makes 16 kHz Int16 frames from 48 kHz floats', () => {

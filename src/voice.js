@@ -51,9 +51,10 @@ export function createChunker({ onChunk, detect, onSpeech, silenceMs = PAUSE_MS,
     for (const f of frames) { out.set(f.f, o); o += f.f.length; }
     return out;
   };
-  const emit = (frames, overlap) => onChunk({ seq: seq++, samples: join(frames), overlapMs: overlap * 20 });
+  // silentMs: how long the part had been quiet when it closed (0 for a cut in the middle of speech): when the speaker stopped.
+  const emit = (frames, overlap, silent = 0) => onChunk({ seq: seq++, samples: join(frames), overlapMs: overlap * 20, silentMs: silent * 20 });
   const close = () => {
-    if (cur.speech >= MIN) emit(cur.frames, cur.overlap);
+    if (cur.speech >= MIN) emit(cur.frames, cur.overlap, cur.silent);
     cur = open();
   };
   // A stretch without a pause: cut in the quietest 100 ms of the last 2 s; the next part repeats the last 300 ms.
@@ -339,6 +340,7 @@ export class Voice extends EventEmitter {
     try {
       if (!me.rec) {
         const rec = me.rec = this.speech.stt.create({ lang: this.lang, model: this.model });
+        me.from = Date.now();
         rec.on('partial', ({ text }) => {
           if (me !== this.s || me.rec !== rec || me.stopping) return;
           const t = tidy(text);
@@ -346,7 +348,7 @@ export class Voice extends EventEmitter {
           if (!quick(me.tag) || me.early !== null || me.quiet < EARLY_QUIET_MS) return;
           if (me.calm !== null && sameRequest(me.calm, t) && complete(t)) {
             me.early = t;
-            this.emit('early', { text: t, tag: me.tag });
+            this.emit('early', { text: t, tag: me.tag, at: Date.now() - Math.round(me.quiet), from: me.from });
           } else me.calm = t;
         });
         rec.on('error', (err) => {
@@ -460,12 +462,15 @@ export class Voice extends EventEmitter {
   // ---- Final text per part ----
 
   #queue(me, c) {
-    const part = { tag: me.tag, seq: c.seq, samples: c.samples, overlap: c.overlapMs > 0, status: 'wait', tries: 0, text: '', engine: null };
+    // at: when the speaker stopped; from: when the speech of the part began.
+    const part = { tag: me.tag, seq: c.seq, at: Date.now() - (c.silentMs || 0), from: Date.now() - Math.round(c.samples.length / 16), samples: c.samples, overlap: c.overlapMs > 0, status: 'wait', tries: 0, text: '', engine: null };
     me.parts.push(part);
     if (me.local) {
       const rec = me.rec;
       me.rec = null;
       part.samples = null;
+      part.from = me.from ?? part.from;
+      me.from = null;
       part.early = me.early;
       me.early = me.calm = null;
       if (me.dropped) return;
@@ -557,7 +562,7 @@ export class Voice extends EventEmitter {
         if (p.status === 'fail') { this.#error('A part did not transcribe. ' + p.error, 'stt'); continue; }
         const text = (p.overlap && x.prev !== null ? trimOverlap(x.prev, p.text) : p.text).trim();
         x.prev = p.text;
-        if (text) this.emit('final', { text, engine: p.engine, tag: p.tag, ...(p.heard ? { lang: p.heard } : {}), ...(p.early ? { early: p.early } : {}) });
+        if (text) this.emit('final', { text, engine: p.engine, tag: p.tag, at: p.at, from: p.from, ...(p.heard ? { lang: p.heard } : {}), ...(p.early ? { early: p.early } : {}) });
       }
       if (!x.ended || x.next < x.parts.length) break;
       this.busy.delete(x);

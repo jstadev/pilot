@@ -1,10 +1,9 @@
 // Agent: the one Pilot agent loop for every "compat" provider of catalog.js (Gemini, OpenRouter, Mistral, xAI, DeepSeek,
 // Groq, Together, Ollama, LM Studio, vLLM, Custom) over the OpenAI-compatible Chat Completions API. Pilot runs the tools
-// itself: each call passes the safety rules of safety.js (the same hook and handler checks as claude.js) before it acts.
+// itself, with the same tool handlers as the other agents.
 // The history stays in memory (per session id, kept across a provider swap); the session file holds the id and the size.
 import { randomBytes, randomUUID } from 'node:crypto';
 import net from 'node:net';
-import { preToolUse } from '../safety.js';
 import { redact } from '../redact.js';
 import { byId, isCompat } from './catalog.js';
 import { NOT_SIGNED_IN, Provider, STOPPED, outcome, promptFor, stepInput, validateText } from './common.js';
@@ -273,7 +272,7 @@ export class Agent extends Provider {
     if (this.tools) return;
     const [{ toolDefinitions }, { z }] = await Promise.all([import('../tools.js'), import('zod')]);
     const defs = toolDefinitions({
-      agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir,
+      agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings,
       canRun: () => !!this.active && !this.active.controller.signal.aborted,
       onAction: (a) => {
         const turn = this.active;
@@ -439,8 +438,7 @@ export class Agent extends Provider {
     return answer;
   }
 
-  // Run the tool calls of one answer in their order. Each passes the safety hook (deny rules, an open question) and then
-  // the handler, which asks the user when the action is high-risk. The images of the results follow in one user message.
+  // Run the tool calls of one answer in their order. The images of the results follow in one user message.
   async act(turn, answer, text) {
     const { signal } = turn.controller;
     const calls = answer.calls.map((c) => ({ ...c, id: c.id || callId() }));
@@ -483,17 +481,8 @@ export class Agent extends Provider {
       const parsed = this.tools.z.object(def.inputSchema).safeParse(input);
       if (!parsed.success) result = fail(`Error: bad arguments. ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`);
       else {
-        // The same PreToolUse rule as the Claude hook, then the handler with its own question (safety.js decide).
-        const hook = await preToolUse({ hook_event_name: 'PreToolUse', tool_name: `mcp__pc__${c.name}`, tool_input: parsed.data, cwd: this.cwd },
-          c.id, { signal });
-        const reason = hook.hookSpecificOutput?.permissionDecisionReason;
-        if (reason) {
-          this.emit('action', { tool: c.name, desktop: parsed.data.desktop ?? 'own', label: `Blocked: ${reason.replace(/^Pilot safety rule: | Do not try.*$/g, '')}` });
-          result = fail(reason);
-        } else {
-          try { result = await def.handler(parsed.data, { signal }); } catch { result = fail('Error: the tool failed.'); }
-          if (!result || !Array.isArray(result.content)) result = fail('Error: the tool failed.');
-        }
+        try { result = await def.handler(parsed.data, { signal }); } catch { result = fail('Error: the tool failed.'); }
+        if (!result || !Array.isArray(result.content)) result = fail('Error: the tool failed.');
       }
     }
     const words = result.content.filter((p) => p.type === 'text').map((p) => turn.clean(p.text)).join(' ');
