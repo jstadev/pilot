@@ -99,14 +99,14 @@ export class Screen {
     this.now = now;
     this.maxEdge = maxEdge;
     this.quality = quality;
-    this.gates = {};              // desktop -> ChangeGate
-    this.kept = {};               // desktop -> { seq, at } of the last frame sent
+    this.gates = {};              // desktop/monitor -> ChangeGate
+    this.kept = {};               // desktop/monitor -> { seq, at } of the last frame sent
     this.seq = 0;
   }
 
   // The pixels the gate reads. Linux: grim grabs a PPM already shrunk to about twice the thumbnail. Windows and
   // macOS: one nut-js grab (its raw BGRA buffer).
-  async pixels(desktop, size) {
+  async pixels(desktop, size, geo) {
     const d = this.desk;
     if (typeof d.nut === 'function') {
       d.check(desktop);
@@ -115,24 +115,28 @@ export class Screen {
       return { data: img.data, w: img.width, h: img.height, ch: img.channels ?? 4 };
     }
     const s = Math.min(1, (THUMB.w * 2) / size.w);
-    return parsePpm(await d.exec('grim', ['-t', 'ppm', '-s', s.toFixed(4), '-'], { env: d.env(desktop), binary: true }));
+    return parsePpm(await d.exec('grim', ['-t', 'ppm', '-s', s.toFixed(4), ...(geo ? ['-g', geo] : []), '-'], { env: d.env(desktop), binary: true }));
   }
 
   // { sent, changed, seq, at, score, screen, image? }. image = { jpg, w, h, scale } when sent. force: send anyway.
-  async frame(desktop, { force = false } = {}) {
-    const size = await this.desk.size(desktop);
+  // monitor: a monitor name or "all"; none = the main monitor (a desk with no monitors takes the whole screen).
+  // screen = { w, h, x, y, monitor }: the size and the place of the part in the agent's pixels.
+  async frame(desktop, { force = false, monitor } = {}) {
+    const reg = await this.desk.region?.(desktop, monitor);
+    const size = reg ? { w: reg.w, h: reg.h, x: reg.x, y: reg.y, monitor: reg.name } : await this.desk.size(desktop);
+    const key = reg ? `${desktop}/${reg.name}` : desktop;
     const t = this.now();
-    const thumb = thumbnail(await this.pixels(desktop, size));
-    const gate = (this.gates[desktop] ??= new ChangeGate());
+    const thumb = thumbnail(await this.pixels(desktop, size, reg?.geo));
+    const gate = (this.gates[key] ??= new ChangeGate());
     const before = { last: gate.last, lastKept: gate.lastKept };
     const { keep, changed, score } = gate.check(thumb, t);
-    if (!keep && !force) return { sent: false, changed, score, screen: size, ...this.kept[desktop] };
+    if (!keep && !force) return { sent: false, changed, score, screen: size, ...this.kept[key] };
     if (!keep) { gate.last = thumb; gate.lastKept = t; }
     const fit = fitSize(size.w, size.h, this.maxEdge);
     // A frame that was not taken was never seen: the next call compares with the last frame that was sent.
-    const jpg = await this.desk.screenshot(desktop, { scale: fit.scale, quality: this.quality })
+    const jpg = await this.desk.screenshot(desktop, { scale: fit.scale, quality: this.quality, ...(reg ? { monitor: reg.name } : {}) })
       .catch((e) => { Object.assign(gate, before); throw e; });
-    this.kept[desktop] = { seq: ++this.seq, at: new Date(t).toISOString() };
-    return { sent: true, changed, score, screen: size, ...this.kept[desktop], image: { jpg, w: fit.w, h: fit.h, scale: fit.scale } };
+    this.kept[key] = { seq: ++this.seq, at: new Date(t).toISOString() };
+    return { sent: true, changed, score, screen: size, ...this.kept[key], image: { jpg, w: fit.w, h: fit.h, scale: fit.scale } };
   }
 }

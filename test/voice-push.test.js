@@ -138,3 +138,30 @@ test('local mode never sends microphone audio to an injected cloud client if spe
   assert.deepEqual(errors, ['Local speech is unavailable.']);
   assert.equal(requests, 0);
 });
+
+test('a part that Pilot Cloud refuses goes to local speech, and the next part skips the cloud', async () => {
+  let requests = 0;
+  const { voice, calls, errors } = setup({ engine: 'cloud', cloud: { async stt() {
+    requests++;
+    throw Object.assign(new Error('The speech service refused the server key.'), { status: 502 });
+  } } });
+  const first = once(voice, 'final');
+  voice.start('cloud');
+  voice.feed(tone());
+  voice.stop();
+  // Two cloud tries (one retry), then the local recognizer gets the samples.
+  while (!calls.length) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(requests, 2);
+  assert.ok(calls[0].samples.length > 0);
+  calls[0].rec.emit('final', { text: 'Άνοιξε το YouTube', lang: 'el' });
+  assert.deepEqual(await first, [{ text: 'Άνοιξε το YouTube', tag: 'cloud', engine: 'local', lang: 'el' }]);
+  assert.deepEqual(errors, []);
+  const second = once(voice, 'final');
+  voice.start('cloud');
+  voice.feed(tone());
+  voice.stop();
+  while (calls.length < 2) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(requests, 2);
+  calls[1].rec.emit('final', { text: 'Ναι', lang: 'el' });
+  assert.equal((await second)[0].engine, 'local');
+});

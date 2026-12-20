@@ -203,10 +203,10 @@ test('agent tools: elements_list and element_act check input, safety and reach t
   try {
     const list = await call('elements_list', {});
     assert.match(list.content[0].text, /#1 button "Press me"/);
-    assert.equal(actions.at(-1).label, "Read the window on Pilot's desktop");
+    assert.equal(actions.at(-1).label, 'Read the window on your screen');
     const press = await call('element_act', { id: 1, action: 'press' });
     assert.equal(press.content[0].text, 'Pressed #1 button "Press me".');
-    assert.equal(actions.at(-1).label, 'Press button "Press me" on Pilot\'s desktop');
+    assert.equal(actions.at(-1).label, 'Press button "Press me" on your screen');
     const blocked = await call('element_act', { id: 2, action: 'set_text', text: 'sudo rm -rf ~' });
     assert.equal(blocked.isError, true);
     assert.match(blocked.content[0].text, /Pilot safety rule/);

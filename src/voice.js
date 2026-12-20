@@ -10,6 +10,8 @@ export const toPcm16 = (samples) =>
 
 const RATE = 16000, FRAME = 320, BLOCK = 1600, PARALLEL = 4, SPLIT_MS = 7000, QUIET_STOP_MS = 5 * 60000;
 export const PAUSE_MS = 700, AGENT_PAUSE_MS = 400;
+// After a cloud speech failure, parts skip Pilot Cloud for this long and use local speech.
+const CLOUD_PAUSE_MS = 60000;
 // The cloud engine without a Pilot Cloud client: the address or the device token is missing.
 export const NO_CLOUD = 'Add the Pilot Cloud address and device token in Settings, Pilot Cloud.';
 // A tag in agent mode takes the fast path.
@@ -251,6 +253,7 @@ export class Voice extends EventEmitter {
     Object.assign(this, { lang, source, speech, engine, model, cloud, cmd: audioCmd ? argv(audioCmd) : CAPTURE });
     this.s = null;
     this.busy = new Set();
+    this.cloudDownUntil = 0;
     this.shown = 'off';
   }
 
@@ -502,6 +505,8 @@ export class Voice extends EventEmitter {
     let res = null, err = null;
     try {
       if (!this.cloud) throw new Error(NO_CLOUD);
+      // Pilot Cloud failed a moment ago (quota, key, network): go straight to local speech for a minute.
+      if (Date.now() < this.cloudDownUntil && this.speech?.stt?.create) throw Object.assign(new Error('Pilot Cloud is down.'), { status: 503 });
       const pcm = toPcm(p.samples);
       res = await this.cloud.stt(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2), { lang: this.lang });
     } catch (e) { err = e; }
@@ -511,11 +516,31 @@ export class Voice extends EventEmitter {
     else if (p.tries < 2 && (!err.status || err.status === 429 || (err.status >= 500 && err.status !== 503))) {
       p.status = 'retry';
       setTimeout(() => { if (p.status === 'retry') { p.status = 'wait'; this.#pump(me); } }, err.status === 429 ? 2000 : 700);
+    } else if (this.speech?.stt?.create && p.samples) {
+      // Cloud speech failed for good: this part goes to local speech, so no word is lost.
+      this.cloudDownUntil = Date.now() + CLOUD_PAUSE_MS;
+      p.status = 'send';
+      try {
+        const { text, lang } = await this.#localPart(p.samples);
+        if (p.status === 'send') this.#got(p, tidy(text), 'local', lang);
+      } catch (e) {
+        if (p.status === 'send') Object.assign(p, { status: 'fail', error: err.message + ' Local speech failed too: ' + e.message });
+      }
     } else {
       p.status = 'fail';
       p.error = err.message;
     }
     this.#pump(me); this.#settle();
+  }
+
+  // One part through a new local recognizer: resolves its final text.
+  #localPart(samples) {
+    return new Promise((resolve, reject) => {
+      const rec = this.speech.stt.create({ lang: this.lang, model: this.model });
+      rec.once('error', reject);
+      rec.once('final', ({ text, lang }) => resolve({ text, lang }));
+      try { rec.push(toPcm16(samples)); Promise.resolve(rec.end()).catch(reject); } catch (e) { reject(e); }
+    });
   }
 
   // lang: the language the local engine heard in this part (auto detection), else none.

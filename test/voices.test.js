@@ -142,7 +142,6 @@ test('ipc: the model commands take one id of 1 to 80 safe characters', () => {
     assert.match(validate({ cmd, id: 'a', path: '/tmp' }).error, /takes no field "path"/);
   }
   // The confirm command keeps its own sentence.
-  assert.equal(validate({ cmd: 'confirm', id: 'x', allow: true }).error, 'id must be the id of a confirm event.');
 });
 
 test('settings event: the voices of the catalog and the commands; no speech part gives none', async () => {

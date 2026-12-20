@@ -38,12 +38,11 @@ async function webOn(b, opts = {}) {
 }
 const ref = (snap, name) => new RegExp(`textbox "${name}" \\[ref=(\\w+)\\]`).exec(snap)?.[1];
 
-test('web tools: snapshots and web_eval never show password field values; typing into one needs confirmation', { timeout: 60000 }, async (t) => {
+test('web tools: snapshots and web_eval never show password field values; typing into one asks nothing and hides the text', { timeout: 60000 }, async (t) => {
   const b = await browser(t);
   if (!b) return;
   try {
-    const asked = [];
-    const { web, page } = await webOn(b, { confirm: async (q) => { asked.push(q); return asked.length > 1; } });
+    const { web, page } = await webOn(b);
 
     const snap = await web.snapshot('user');
     for (const secret of ['Hunter2Secret!', '845512', 'Brand"New9', 'ShadowPass77', KEY]) assert.ok(!snap.includes(secret), `visible: ${secret}\n${snap}`);
@@ -85,31 +84,14 @@ test('web tools: snapshots and web_eval never show password field values; typing
     // The page's own scripts still read the real value (the guard is in Pilot's world only).
     assert.equal(await page.$eval('#pw', (e) => { e.type = 'password'; return e.value; }), 'Hunter2Secret!');
 
-    // Typing into a password field: the first answer is no, so the field stays as it was.
+    // Typing into a password field: no question (installing Pilot is the permission); the result hides the value.
     const pw = ref(snap, 'Password'), name = ref(snap, 'Name');
-    await assert.rejects(web.type('user', pw, 'NewSecret#42'), /needs your confirmation/);
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Hunter2Secret!');
-    assert.deepEqual(asked[0], { kind: 'secret_field', desktop: 'user', site: '' }, 'the question carries no typed text');
-    // The second answer is yes: the field changes, the result says so and hides the value.
     const out = await web.type('user', pw, 'NewSecret#42');
     assert.equal(await page.$eval('#pw', (e) => e.value), 'NewSecret#42');
     assert.ok(out.startsWith(SECRET_TYPED));
     assert.ok(!out.includes('NewSecret#42'));
-    // A normal field needs no question.
     await web.type('user', name, 'Eleni');
-    assert.equal(asked.length, 2);
     assert.equal(await page.$eval('#name', (e) => e.value), 'Eleni');
-
-    // Without a confirm hook (the default), typing into a password field is refused.
-    const bare = await webOn(b);
-    await assert.rejects(bare.web.type('user', ref(await bare.web.snapshot('user'), 'Password'), 'x1234'), /needs your confirmation/);
-    assert.equal(await bare.page.$eval('#pw', (e) => e.value), 'Hunter2Secret!');
-    // A confirm hook that fails or answers anything but true counts as no.
-    for (const confirm of [async () => { throw new Error('dialog closed'); }, async () => 'yes', async () => 1]) {
-      const w = await webOn(b, { confirm });
-      await assert.rejects(w.web.type('user', ref(await w.web.snapshot('user'), 'Password'), 'x1234'), /needs your confirmation/);
-      assert.equal(await w.page.$eval('#pw', (e) => e.value), 'Hunter2Secret!');
-    }
 
     // Speed of the snapshot on a big page: ariaSnapshot alone and the masked snapshot.
     await page.setContent(`<title>Big</title>${Array.from({ length: 1500 }, (_, i) => `<p>Row ${i} <a href="/x/${i}">link ${i}</a> <input aria-label="f${i}" value="v${i}"></p>`).join('')}<input type=password value=Zz9Secret>`);
@@ -153,53 +135,3 @@ test('journal round trip: a turn with a key, a password and a typed password fie
   assert.ok(!fs.readFileSync(files[1], 'utf8').includes(KEY));
 });
 
-test('password field: the shared Web asks through the safety gate (one pill, risk secret); only a yes types it', { timeout: 60000 }, async (t) => {
-  const b = await browser(t);
-  if (!b) return;
-  const { Gate, useGate } = await import('../src/safety.js');
-  const { sharedWeb, toolDefinitions } = await import('../src/tools.js');
-  const gate = new Gate({ timeoutMs: 2000 }), release = useGate(gate);
-  const asked = [];
-  let answer = false;
-  gate.on('request', (q) => { asked.push(q); setImmediate(() => gate.answer(q.id, answer)); });
-  try {
-    const desk = { stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-sw-')) };
-    const web = sharedWeb(desk);
-    // One Web per desk: the agent tools and the instant commands get the same one.
-    assert.equal(sharedWeb(desk), web);
-    assert.equal(sharedWeb(desk, desk.stateDir), web);
-    const context = await b.newContext(), page = await context.newPage();
-    await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`);
-    web.b.user = { browser: b, context, page, pid: null };
-    const pw = ref(await web.snapshot('user'), 'Password');
-    // The user says no: the field stays as it was.
-    await assert.rejects(web.type('user', pw, 'Gate#Pass1'), /needs your confirmation/);
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Hunter2Secret!');
-    assert.equal(asked.length, 1);
-    assert.equal(asked[0].risk, 'secret');
-    assert.match(asked[0].text, /password field/);
-    assert.ok(!asked[0].text.includes('Gate#Pass1'));
-    // The user says yes: it types.
-    answer = true;
-    assert.ok((await web.type('user', pw, 'Gate#Pass1')).startsWith(SECRET_TYPED));
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Gate#Pass1');
-    // Through the web_type tool: the tool check asks once, and its yes is the answer (no second pill).
-    const tool = toolDefinitions({ desk, dataDir: desk.stateDir }).find((x) => x.name === 'web_type');
-    asked.length = 0;
-    const out = await tool.handler({ ref: pw, text: 'Tool#Pass2', submit: false, desktop: 'user' }, {});
-    assert.ok(!out.isError, JSON.stringify(out));
-    assert.equal(asked.length, 1);
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Tool#Pass2');
-    // A no in the tool check: refused, nothing typed.
-    answer = false;
-    asked.length = 0;
-    const no = await tool.handler({ ref: pw, text: 'Tool#Pass3', submit: false, desktop: 'user' }, {});
-    assert.ok(no.isError);
-    assert.equal(asked.length, 1);
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Tool#Pass2');
-    // No daemon gate (the standalone server): always a no, with no question.
-    release();
-    await assert.rejects(web.type('user', pw, 'NoGate#4'), /needs your confirmation/);
-    assert.equal(await page.$eval('#pw', (e) => e.value), 'Tool#Pass2');
-  } finally { release(); await b.close(); }
-});

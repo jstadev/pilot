@@ -227,7 +227,7 @@ test('screenshot: a HiDPI grab becomes a real JPEG at screen size times scale, t
   const r = await t.screenshot.handler(await t.screenshot.inputSchema.parseAsync({ desktop: 'user' }), {});
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(jpegSize(Buffer.from(r.content[0].data, 'base64')), { w: 1280, h: 720 });
-  assert.match(r.content[1].text, /screen 1920x1080\. Image 1280x720/);
+  assert.match(r.content[1].text, /monitor main 1920x1080 at 0,0\. Image 1280x720/);
   // The click tool reaches the native click. The window under the point is a file manager: no question (safety.js).
   d.windows = async () => [{ app: 'com.apple.finder', title: 'Files', x: 0, y: 0, w: 1920, h: 1080, focused: true }];
   const c = await t.click.handler(await t.click.inputSchema.parseAsync({ desktop: 'user', x: 100, y: 200 }), {});

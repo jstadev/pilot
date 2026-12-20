@@ -53,8 +53,8 @@ test('real stdio client lists the same tools, validates input and reaches the li
   assert.deepEqual(clicks, []);
   const result = await call('click', { x: 40, y: 60 });
   assert.match(result.content[0].text, /Clicked at 40,60/);
-  assert.deepEqual(clicks, [['own', 40, 60, { button: 'left', double: false }]]);
-  assert.match(actions.at(-1).label, /ChatGPT's desktop/);
+  assert.deepEqual(clicks, [['user', 40, 60, { button: 'left', double: false }]]);
+  assert.match(actions.at(-1).label, /on your screen/);
   for (const [name, args] of blocked) {
     const result = await call(name, args);
     assert.equal(result.isError, true);

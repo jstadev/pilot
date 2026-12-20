@@ -119,13 +119,25 @@ export function layoutOf(monitors) {
 export function hyprMonitors(list) {
   return list.filter((m) => !m.disabled && m.width > 0 && m.height > 0).map((m) => {
     const s = m.scale > 0 ? m.scale : 1, turn = m.transform % 2 === 1;
-    return { name: String(m.name), x: m.x, y: m.y, w: Math.round((turn ? m.height : m.width) / s), h: Math.round((turn ? m.width : m.height) / s), scale: s };
+    return { name: String(m.name), x: m.x, y: m.y, w: Math.round((turn ? m.height : m.width) / s), h: Math.round((turn ? m.width : m.height) / s), scale: s, ...(m.focused ? { focused: true } : {}) };
   });
+}
+
+// The monitor the agent works on when a tool names none: the setting mainScreen (a monitor name), else the monitor that
+// had the focus when Pilot started, else the one at 0,0, else the first. monitors are in compositor pixels (raw x,y).
+export function mainMonitor(monitors, { setting = 'auto', focused = null } = {}) {
+  const named = (n) => (n && n !== 'auto' ? monitors.find((m) => m.name === n) : null);
+  return named(setting) ?? named(focused) ?? monitors.find((m) => m.x === 0 && m.y === 0) ?? monitors[0];
+}
+
+// One line per monitor for the agent: name, size, position in the agent's pixels (the layout box starts at 0,0), main.
+export function describeMonitors(list) {
+  return list.map((m) => `${m.name} ${m.w}x${m.h} at ${m.x},${m.y}${m.scale !== 1 ? ` scale ${m.scale}` : ''}${m.main ? ' (main)' : ''}`).join('; ');
 }
 
 // swaymsg -t get_outputs -> monitors: rect is in layout pixels already.
 export function swayMonitors(list) {
-  return list.filter((o) => o.active && o.rect?.width > 0).map((o) => ({ name: String(o.name), x: o.rect.x, y: o.rect.y, w: o.rect.width, h: o.rect.height, scale: o.scale || 1 }));
+  return list.filter((o) => o.active && o.rect?.width > 0).map((o) => ({ name: String(o.name), x: o.rect.x, y: o.rect.y, w: o.rect.width, h: o.rect.height, scale: o.scale || 1, ...(o.focused ? { focused: true } : {}) }));
 }
 
 // True when a command name (or path) is an executable file, found on PATH like a shell does.
@@ -195,6 +207,9 @@ export class Desk extends UserPointer {
     this.peekBusy = false;
     this.peekFails = 0;           // failed frames in a row
     this.watcher = null;
+    this.mainScreen = 'auto';     // setting mainScreen: a monitor name, or "auto"
+    this.startFocus = null;       // the user's focused monitor when Pilot started
+    this.known = {};              // desktop -> the monitors of the last layout read, for the tool descriptions
   }
 
   get ownUp() { return !!this.own; }
@@ -208,6 +223,9 @@ export class Desk extends UserPointer {
       this.emit('error', `Cannot watch the runtime dir: ${e.message}`);
     }
     await this.refreshOwn();
+    // The monitor that has the focus now is the main one for "auto". No Hyprland, no layout: the monitor at 0,0 is.
+    try { this.startFocus = hyprMonitors(JSON.parse(await this.hypr('monitors', '-j'))).find((m) => m.focused)?.name ?? null; } catch { this.startFocus = null; }
+    await this.layout('user').catch(() => {});
   }
 
   close() {
@@ -269,7 +287,34 @@ export class Desk extends UserPointer {
     else mons = hyprMonitors(JSON.parse(await this.hypr('monitors', '-j')));
     const l = layoutOf(mons);
     this.origin[desktop] = { x: l.x, y: l.y };
+    const main = mainMonitor(mons, { setting: this.mainScreen, focused: this.startFocus })?.name;
+    this.known[desktop] = mons.map((m) => ({ name: m.name, x: m.x - l.x, y: m.y - l.y, w: m.w, h: m.h, scale: m.scale, main: m.name === main }));
     return l;
+  }
+
+  // The monitors of a desktop in the agent's pixels, read now (a monitor can come or go at any time).
+  async monitors(desktop) {
+    await this.layout(desktop);
+    return this.known[desktop];
+  }
+
+  // What the agent knew at the last read: for the description of a tool, which cannot wait for a read.
+  monitorSummary(desktop = 'user') {
+    return this.known[desktop]?.length ? describeMonitors(this.known[desktop]) : '';
+  }
+
+  // The part of the desktop a capture covers: a monitor by name, "all" (the whole box), or the main monitor when none is
+  // named. { name, x, y, w, h, geo } in the agent's pixels; geo is the grim -g box in compositor pixels. Throws with the
+  // monitor names when the name is not known.
+  async region(desktop, monitor) {
+    const l = await this.layout(desktop), list = this.known[desktop];
+    let r;
+    if (monitor === 'all') r = { name: 'all', x: 0, y: 0, w: l.w, h: l.h };
+    else {
+      r = monitor === undefined || monitor === null || monitor === 'main' ? list.find((m) => m.main) : list.find((m) => m.name === monitor);
+      if (!r) throw new Error(`No monitor named "${monitor}". Monitors: ${describeMonitors(list)}.`);
+    }
+    return { name: r.name, x: r.x, y: r.y, w: r.w, h: r.h, geo: `${r.x + l.x},${r.y + l.y} ${r.w}x${r.h}` };
   }
 
   // Size of the whole desktop (all monitors) in pixels: the space of screenshots and of the agent's points.
@@ -286,22 +331,25 @@ export class Desk extends UserPointer {
     }
   }
 
-  // JPEG of a desktop. scale < 1 shrinks it.
-  async screenshot(desktop, { scale = 1, quality = 80 } = {}) {
+  // JPEG of a desktop. scale < 1 shrinks it. monitor: a monitor name, "all" or "main"; none = the whole desktop.
+  async screenshot(desktop, { scale = 1, quality = 80, monitor } = {}) {
     this.check(desktop);
-    return this.exec('grim', ['-t', 'jpeg', '-q', String(quality), '-s', String(scale), '-'], { env: this.env(desktop), binary: true });
+    const box = monitor === undefined ? [] : ['-g', (await this.region(desktop, monitor)).geo];
+    return this.exec('grim', ['-t', 'jpeg', '-q', String(quality), '-s', String(scale), ...box, '-'], { env: this.env(desktop), binary: true });
   }
 
-  async findText(desktop, text) {
+  // Centres of the matches in the agent's pixels, also on a monitor that does not start at 0,0.
+  async findText(desktop, text, { monitor } = {}) {
     this.check(desktop);
+    const r = monitor === undefined ? null : await this.region(desktop, monitor);
     // OCR reads small terminal fonts much better at 2x; the centres are scaled back to screen pixels.
-    const png = await this.exec('grim', ['-t', 'png', '-s', '2', '-'], { env: this.env(desktop), binary: true });
+    const png = await this.exec('grim', ['-t', 'png', '-s', '2', ...(r ? ['-g', r.geo] : []), '-'], { env: this.env(desktop), binary: true });
     // One file per call: two calls at once must not read or remove the other's image.
     const file = path.join(this.runtime, `find-${process.pid}-${++findSeq}.png`);
     fs.writeFileSync(file, png, { mode: 0o600 });
     try {
       const hits = parseFind(await this.exec('tesseract', [file, '-', '--psm', '11', 'tsv'], { timeout: 60000 }), text);
-      return hits.map((h) => ({ ...h, x: Math.round(h.x / 2), y: Math.round(h.y / 2) }));
+      return hits.map((h) => ({ ...h, x: Math.round(h.x / 2) + (r?.x ?? 0), y: Math.round(h.y / 2) + (r?.y ?? 0) }));
     } finally {
       fs.rmSync(file, { force: true });
     }

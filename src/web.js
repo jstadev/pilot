@@ -334,13 +334,10 @@ export function startError(d, exe, r) {
 export class Web {
   // dataDir: the app data folder for the browser profiles, and ports: the CDP ports; both default to those of the desk
   // (its instance), else the Linux daemon's. browser: a browser path (default: findBrowser).
-  // confirm({ kind: 'secret_field', desktop, site }): resolves true when the user allows typing into a password field
-  // (default: the desk's confirm, else no).
   constructor({ desk, home = os.homedir(), dataDir = desk?.stateDir ?? path.join(home, '.local/state/pilot'), ports = desk?.ports ?? { user: 9341, own: 9342 },
-    os: system = process.platform, browser, confirm, spawn = spawnProcess } = {}) {
+    os: system = process.platform, browser, spawn = spawnProcess } = {}) {
     this.desk = desk;
     this.spawn = spawn;
-    this.confirm = confirm ?? ((q) => desk?.confirm?.(q) ?? false);
     this.home = home;
     this.os = system;
     this.browser = browser;
@@ -666,17 +663,12 @@ export class Web {
     return this.withConsent(d, page);
   }
 
-  // confirmed: the user already allowed this call in the safety pill (src/tools.js), so a password field asks no more.
-  async type(d, ref, text, submit = false, { confirmed = false } = {}) {
+  // A password field takes the text with no question. The snapshot never shows what a password field holds.
+  async type(d, ref, text, submit = false) {
     const page = await this.page(d);
     const loc = this.locator(page, ref);
     const secret = await loc.evaluate((e) => e.tagName === 'INPUT' && (e.type === 'password'
       || /(?:^|\s)(?:current-password|new-password|one-time-code)(?:\s|$)/i.test(e.getAttribute('autocomplete') || '')));
-    // Only a plain true allows it: a hook that throws or answers anything else is a no.
-    const ask = { kind: 'secret_field', desktop: d, site: new URL(page.url()).host };
-    if (secret && !confirmed && (await Promise.resolve().then(() => this.confirm(ask)).catch(() => false)) !== true) {
-      throw new Error('Typing into a password field needs your confirmation. The field is unchanged: ask the user to type it.');
-    }
     await this.cursorTo(d, page, loc, 'type');
     await loc.fill(text);
     const note = secret ? `${SECRET_TYPED}\n` : '';

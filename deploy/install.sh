@@ -24,6 +24,11 @@ chmod 755 bin/pilot
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user" "$HOME/.local/state/pilot"
 chmod 700 "$HOME/.local/state/pilot"
 ln -sfn "$ROOT/bin/pilot" "$HOME/.local/bin/pilot"
+# App launcher entry, so Pilot shows in the app menu (Walker, GNOME, KDE).
+chmod 755 deploy/launch.sh
+mkdir -p "$HOME/.local/share/applications"
+sed "s|@LAUNCH@|$ROOT/deploy/launch.sh|" deploy/pilot.desktop > "$HOME/.local/share/applications/pilot.desktop"
+install -D -m 644 build/icon.png "$HOME/.local/share/icons/hicolor/512x512/apps/pilot.png"
 
 for unit in pilot-desk pilot pilot-shell pilot-update; do install -m 644 "deploy/$unit.service" "$HOME/.config/systemd/user/"; done
 install -m 644 deploy/pilot-update.timer "$HOME/.config/systemd/user/"

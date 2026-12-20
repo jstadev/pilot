@@ -2,11 +2,14 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 
-// Full-screen overlay that draws the Claude cursor on the user's desktop. The input
-// mask is an empty region, so every click and scroll goes through to the
-// windows below. Mapped only while the cursor shows.
-PanelWindow {
-  id: win
+// Draws the Claude cursor on the user's desktop, on whichever monitor the agent acts on. One full-screen layer window per
+// monitor (Variants over Quickshell.screens): a monitor that plugs in gets its window, one that leaves loses it. The daemon
+// sends the point in desktop pixels, where the box around all monitors starts at 0,0 (SPEC.md "cursor"); each window
+// maps it to its own monitor by that monitor's global position, so the cursor shows on the monitor that holds the point.
+// The input mask is an empty region, so every click and scroll goes through to the windows below. A window is mapped
+// only while the cursor shows on its monitor.
+Scope {
+  id: root
 
   required property var pilot
 
@@ -14,106 +17,92 @@ PanelWindow {
   property bool glide: false
   property real tx: 0
   property real ty: 0
-
-  visible: shown || fadeTail.running
-  anchors { top: true; left: true; right: true; bottom: true }
-  color: "transparent"
-  exclusionMode: ExclusionMode.Ignore
-  WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.namespace: Theme.ns + "-cursor"
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-  mask: Region {}
+  property bool typing: false
+  property bool pressed: false
+  // The top-left corner of the box around all monitors (global compositor pixels): the daemon's point 0,0.
+  readonly property real ox: Quickshell.screens.reduce((m, s) => Math.min(m, s.x), Quickshell.screens.length ? Quickshell.screens[0].x : 0)
+  readonly property real oy: Quickshell.screens.reduce((m, s) => Math.min(m, s.y), Quickshell.screens.length ? Quickshell.screens[0].y : 0)
+  signal ripple(real delay)
 
   function hide() {
     if (!shown) return
     shown = false
     typingTimer.stop()
-    cur.typing = false
-    cur.pressed = false
+    typing = false
+    pressed = false
     fadeTail.restart()
   }
 
   Connections {
-    target: win.pilot
+    target: root.pilot
     function onCursor(desktop, x, y, phase) {
       if (desktop !== "user") return
       if (phase === "hide") {
-        win.hide()
+        root.hide()
         return
       }
-      const moved = Math.abs(x - win.tx) > 0.5 || Math.abs(y - win.ty) > 0.5
+      const moved = Math.abs(x - root.tx) > 0.5 || Math.abs(y - root.ty) > 0.5
       // The first point after a hide appears in place; later points glide.
-      win.glide = win.shown
-      win.tx = x
-      win.ty = y
-      win.shown = true
+      root.glide = root.shown
+      root.tx = x
+      root.ty = y
+      root.shown = true
       hideTimer.restart()
-      cur.pressed = phase === "drag"
-      if (phase === "click") ripple.play(win.glide && moved ? 230 : 0)
+      root.pressed = phase === "drag"
+      if (phase === "click") root.ripple(root.glide && moved ? 230 : 0)
       if (phase === "type") {
-        cur.typing = true
+        root.typing = true
         typingTimer.restart()
       }
     }
   }
 
-  Timer { id: hideTimer; interval: 4000; onTriggered: win.hide() }
-  Timer { id: typingTimer; interval: 1500; onTriggered: cur.typing = false }
+  Timer { id: hideTimer; interval: 4000; onTriggered: root.hide() }
+  Timer { id: typingTimer; interval: 1500; onTriggered: root.typing = false }
   Timer { id: fadeTail; interval: Theme.motion + 20 }
 
-  Item {
-    id: ripple
-    x: win.tx
-    y: win.ty
-    property real r: 0
+  Variants {
+    model: Quickshell.screens
 
-    function play(delay) {
-      anim.stop()
-      wait.duration = delay
-      anim.start()
-    }
+    PanelWindow {
+      id: win
 
-    Rectangle {
-      id: ring
-      x: -ripple.r
-      y: -ripple.r
-      width: ripple.r * 2
-      height: width
-      radius: width / 2
-      color: Theme.accentSoft
-      border.color: Theme.accent
-      border.width: 3
-      opacity: 0
+      required property var modelData
 
-      // Thin white halo keeps the ring visible on any background.
-      Rectangle {
-        anchors.fill: parent
-        anchors.margins: -1.5
-        radius: width / 2
-        color: "transparent"
-        border.color: Theme.outline
-        border.width: 1.5
+      screen: modelData
+      // The agent point in this window: the point is relative to the box around all monitors, the window to its monitor.
+      readonly property real lx: root.tx + root.ox - modelData.x
+      readonly property real ly: root.ty + root.oy - modelData.y
+      readonly property bool here: lx >= 0 && ly >= 0 && lx < modelData.width && ly < modelData.height
+
+      visible: (root.shown || fadeTail.running) && here
+      anchors { top: true; left: true; right: true; bottom: true }
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.namespace: Theme.ns + "-cursor"
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      mask: Region {}
+
+      // Lock-on cursor: corner brackets that snap onto the target; a click punches them in (LockOnCursor.qml).
+      LockOnCursor {
+        id: lock
+        name: root.pilot.agentTitle
+        typing: root.typing
+        pressed: root.pressed
+        moving: glideX.running || glideY.running
+        x: win.lx
+        y: win.ly
+        opacity: root.shown ? 1 : 0
+        Behavior on x { enabled: root.glide; NumberAnimation { id: glideX; duration: 250; easing.type: Easing.OutCubic } }
+        Behavior on y { enabled: root.glide; NumberAnimation { id: glideY; duration: 250; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: Theme.motion } }
+
+        Connections {
+          target: root
+          function onRipple(delay) { if (win.here) lock.click(delay) }
+        }
       }
     }
-
-    SequentialAnimation {
-      id: anim
-      PauseAnimation { id: wait; duration: 0 }
-      ParallelAnimation {
-        NumberAnimation { target: ripple; property: "r"; from: 6; to: 28; duration: 520; easing.type: Easing.OutCubic }
-        NumberAnimation { target: ring; property: "opacity"; from: 1; to: 0; duration: 520; easing.type: Easing.InCubic }
-      }
-    }
-  }
-
-  ClaudeCursor {
-    id: cur
-    name: win.pilot.agentTitle
-    x: win.tx
-    y: win.ty
-    opacity: win.shown ? 1 : 0
-    Behavior on x { enabled: win.glide; NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
-    Behavior on y { enabled: win.glide; NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
-    Behavior on opacity { NumberAnimation { duration: Theme.motion } }
   }
 }

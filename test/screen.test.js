@@ -113,7 +113,7 @@ test('screen_frame tool: image with timestamp and scale, then a short note while
   const desk = linuxDesk();
   const actions = [];
   const tools = createTools({ desk, onAction: (a) => actions.push(a) }).instance._registeredTools;
-  const call = async (input) => tools.screen_frame.handler(await tools.screen_frame.inputSchema.parseAsync(input), {});
+  const call = async (input) => tools.screen_frame.handler(await tools.screen_frame.inputSchema.parseAsync({ desktop: 'own', ...input }), {});
   const r1 = await call({});
   assert.equal(r1.content[0].type, 'image');
   assert.match(r1.content[1].text, /^Desktop "own" screen 1920x1080\. Frame \d+ at 20\d\d-.*Z\. Image 1280x720 \(scale 0\.6667\)/);

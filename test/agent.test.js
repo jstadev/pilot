@@ -409,10 +409,11 @@ test('configure during a turn: the turn goes on with the old process, which clos
   agent.close();
 });
 
-test('PROMPT leads with the result and keeps the ask-first safety lines', () => {
+test('PROMPT leads with the result, asks nothing and keeps the blocked-action line', () => {
   assert.match(PROMPT, /Call the right tool immediately/);
   assert.match(PROMPT, /Never bypass blocked actions/);
-  assert.match(PROMPT, /ask first ONLY before you spend money, publish or send something in the user's name.*delete the user's files/);
+  assert.match(PROMPT, /full permission on this computer: no step needs the user's approval/);
+  assert.doesNotMatch(PROMPT, /ask first/i);
   assert.match(PROMPT, /Cookie banners: refuse optional cookies/);
   assert.match(PROMPT, /safe default/);
 });

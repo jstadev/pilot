@@ -13,7 +13,7 @@ import * as providersMod from '../src/providers/index.js';
 import { createAgent, complete, ensureAgent } from '../src/providers/index.js';
 import { MAX_ROUNDS, NO_TOOLS, baseUrlOf, retryAfter } from '../src/providers/compat.js';
 import { BIG_CONTEXT, NOT_SIGNED_IN } from '../src/providers/common.js';
-import { Gate, useGate } from '../src/safety.js';
+
 
 const KEY = 'sk-test-0123456789abcdef';
 
@@ -147,20 +147,6 @@ test('compat: a denied tool never runs and the model gets the safety reason', as
   assert.deepEqual(desk.typed, []);
   assert.ok(actions.some((l) => /^Blocked: .*sudo/.test(l)));
   assert.match(s.requests[1].body.messages.find((x) => x.role === 'tool').content, /^Pilot safety rule: .*sudo/);
-});
-
-test('compat: a high-risk tool asks; Deny keeps it from running', async (t) => {
-  const gate = new Gate({ timeoutMs: 5000 });
-  t.after(useGate(gate));
-  const asked = [];
-  gate.on('request', (q) => { asked.push(q.risk); gate.answer(q.id, false); });
-  const s = await server(t, (req, body, n, res) => sse(res, n === 0 ? toolCall('type_text', { desktop: 'user', text: 'hi there\nbye' }) : text('Not sent.')));
-  const { agent, desk } = make(t, s.url);
-  const d = await turn(agent, 'send hi');
-  assert.equal(d.ok, true);
-  assert.deepEqual(asked, ['send']);
-  assert.deepEqual(desk.typed, []);
-  assert.match(s.requests[1].body.messages.find((x) => x.role === 'tool').content, /The user said no\. It did not run\./);
 });
 
 test('compat: bad tool calls (unknown name, broken JSON, bad arguments) are errors for the model, not crashes', async (t) => {

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Desk } from '../src/desk.js';
 import { Screen } from '../src/screen.js';
 import { EVAL_GUARD, evalIsolated, timed } from '../src/web.js';
-import { Gate, useGate } from '../src/safety.js';
+
 import { toolDefinitions } from '../src/tools.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-as2-'));
@@ -133,21 +133,3 @@ test('web_eval: a script whose promise never settles ends with an error in time 
   await assert.rejects(timed(new Promise(() => {}), 20, 'slow'), /slow/);
 });
 
-test('web_press on a page that does not answer: the safety check asks in 3 s, it does not hang the turn', { timeout: 15000 }, async () => {
-  const gate = new Gate({ timeoutMs: 5000 }), release = useGate(gate);
-  const asked = [];
-  gate.on('request', (q) => { asked.push(q); setImmediate(() => gate.answer(q.id, false)); });
-  let pressed = 0;
-  const page = { url: () => 'https://bank.example/login', evaluate: () => new Promise(() => {}) };
-  const web = { page: async () => page, press: async () => { pressed++; return 'snap'; } };
-  try {
-    const tool = toolDefinitions({ desk: { stateDir: tmp() }, web }).find((x) => x.name === 'web_press');
-    const t0 = Date.now();
-    const out = await tool.handler({ key: 'Enter', desktop: 'user' }, {});
-    assert.ok(Date.now() - t0 < 6000);
-    assert.equal(out.isError, true);
-    assert.equal(asked.length, 1);
-    assert.match(asked[0].text, /focused element could not be read/);
-    assert.equal(pressed, 0);
-  } finally { release(); }
-});

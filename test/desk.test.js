@@ -333,3 +333,41 @@ test('backspace with no session known to systemd fails and types nothing; a bad 
   for (const n of [-1, 1.5, 8001, '2']) await assert.rejects(desk.backspace(n), /Bad backspace count/);
   assert.deepEqual(calls, ['systemctl']);
 });
+
+// ---- monitors: main screen, per-monitor capture in desktop pixels, hot-plug ----
+import { describeMonitors, mainMonitor } from '../src/desk.js';
+
+test('monitors: the main screen is the named one, else the focused one at start, else the one at 0,0', () => {
+  const m = [{ name: 'DP-1', x: 1920, y: 0 }, { name: 'HDMI-A-1', x: 0, y: 0 }];
+  assert.equal(mainMonitor(m, { setting: 'DP-1', focused: 'HDMI-A-1' }).name, 'DP-1');
+  assert.equal(mainMonitor(m, { setting: 'auto', focused: 'DP-1' }).name, 'DP-1');
+  assert.equal(mainMonitor(m, { setting: 'auto', focused: null }).name, 'HDMI-A-1');
+  assert.equal(mainMonitor(m, { setting: 'GONE-9', focused: 'GONE-8' }).name, 'HDMI-A-1', 'a monitor that is not connected falls back');
+  assert.equal(describeMonitors([{ name: 'A', w: 10, h: 5, x: 0, y: 0, scale: 1, main: true }, { name: 'B', w: 4, h: 2, x: 10, y: 0, scale: 2 }]), 'A 10x5 at 0,0 (main); B 4x2 at 10,0 scale 2');
+});
+
+test('monitors: screenshot and find_text take a monitor, in desktop pixels; a new monitor shows on the next call; a bad name lists the real ones', async () => {
+  const st = { calls: [], mons: [{ name: 'HDMI-A-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, transform: 0, focused: true }] };
+  const exec = async (cmd, args) => {
+    st.calls.push([cmd, ...args]);
+    if (cmd === 'hyprctl' && args[0] === 'monitors') return JSON.stringify(st.mons);
+    if (cmd === 'grim') return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    if (cmd === 'tesseract') return 'level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t100\t40\t60\t20\t90\tSave\n';
+    return '';
+  };
+  const desk = new Desk({ runtime: fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-mon-')), exec });
+  await desk.start();
+  assert.equal(desk.monitorSummary(), 'HDMI-A-1 1920x1080 at 0,0 (main)');
+  st.mons.push({ name: 'DP-1', x: 1920, y: 0, width: 1920, height: 1080, scale: 1, transform: 0 });
+  assert.deepEqual((await desk.monitors('user')).map((m) => [m.name, m.x, m.y, m.main]), [['HDMI-A-1', 0, 0, true], ['DP-1', 1920, 0, false]]);
+  await desk.screenshot('user', { scale: 0.5, monitor: 'DP-1' });
+  assert.deepEqual(st.calls.filter((c) => c[0] === 'grim').at(-1), ['grim', '-t', 'jpeg', '-q', '80', '-s', '0.5', '-g', '1920,0 1920x1080', '-']);
+  await desk.screenshot('user', { monitor: 'all' });
+  assert.ok(st.calls.filter((c) => c[0] === 'grim').at(-1).includes('0,0 3840x1080'));
+  await desk.screenshot('user');
+  assert.ok(!st.calls.filter((c) => c[0] === 'grim').at(-1).includes('-g'), 'no monitor: the whole desktop, as before');
+  const hits = await desk.findText('user', 'Save', { monitor: 'DP-1' });
+  assert.deepEqual(hits.map((h) => [h.x, h.y]), [[1920 + 65, 25]], 'OCR centres are desktop pixels, offset by the monitor');
+  await assert.rejects(desk.screenshot('user', { monitor: 'NOPE' }), /No monitor named "NOPE". Monitors: HDMI-A-1 1920x1080 at 0,0 \(main\); DP-1 1920x1080 at 1920,0\./);
+  desk.close();
+});

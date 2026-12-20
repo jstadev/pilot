@@ -328,13 +328,13 @@ test('screenshot: the password field of the last elements table is black (AT-SPI
   });
   const tools = createTools({ desk, web: { b: {} } }).instance._registeredTools;
   const call = async (name, input) => tools[name].handler(await tools[name].inputSchema.parseAsync(input), {});
-  const raw = await call('screenshot', {});
+  const raw = await call('screenshot', { desktop: 'own' });
   assert.equal(raw.content[0].data, frame.toString('base64'), 'no known password field: the frame as taken');
   const orig = Elements.prototype.script;
   Elements.prototype.script = async function () { return fixture; };
-  try { await call('elements_list', {}); } finally { Elements.prototype.script = orig; }
+  try { await call('elements_list', { desktop: 'own' }); } finally { Elements.prototype.script = orig; }
   const t0 = performance.now();
-  const shot = await call('screenshot', {});
+  const shot = await call('screenshot', { desktop: 'own' });
   const ms = performance.now() - t0;
   const img = jpeg.decode(Buffer.from(shot.content[0].data, 'base64'), { useTArray: true });
   // The password row: screen y 132..166 (109 + origin 23), scale 1280/1920 -> image y about 88..110.
@@ -344,7 +344,7 @@ test('screenshot: the password field of the last elements table is black (AT-SPI
   console.log(`blackout of a 1280x720 frame: ${ms.toFixed(1)} ms`);
   // A frame that cannot be painted is not sent.
   frame = Buffer.from('broken');
-  const refused = await call('screenshot', {});
+  const refused = await call('screenshot', { desktop: 'own' });
   assert.equal(refused.content.length, 1);
   assert.match(refused.content[0].text, /could not hide it/);
 });

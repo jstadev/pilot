@@ -27,8 +27,8 @@ Expect bugs there, and report them (see [CONTRIBUTING.md](CONTRIBUTING.md)).
   The `verbatim` style types the words as spoken. The `polish` style also lets the agent fix the grammar. You can say
   "delete that" or "undo".
 - **Instant commands.** Common commands (scroll, tabs, zoom, keys, open an app or a site) run at once, with no model call.
-- **Confirmations.** Before a risky action (send, delete, pay, password, publish, install, system command, close a
-  window), the agent stops and asks you. Some actions are always blocked.
+- **Full permission.** The agent asks you nothing. It works on your own screens, on every monitor, with a visible cursor.
+  A few actions are always blocked in code (wide deletes, disk erase, logins and keys, Pilot's own folders).
 - **Memory.** Pilot learns the steps of past tasks on your computer. You can search the history, forget items and add
   notes per app.
 - **Pilot Cloud (optional).** Off by default. If you enter a Pilot Cloud address and a device token, speech goes to that
@@ -132,8 +132,8 @@ SPEC.md     control socket protocol, events and settings
 
 ## Security
 
-The agent can act on your computer. Pilot checks every action before it runs and asks you before a risky one. The
-agent shell is off by default. [SECURITY.md](SECURITY.md) lists the known limits and tells you how to report a
+The agent can act on your computer with full permission: it asks you nothing. Pilot checks every action against a list of
+blocked actions before it runs. The agent shell is on by default and runs in a sandbox. [SECURITY.md](SECURITY.md) lists the known limits and tells you how to report a
 vulnerability.
 
 ## Credits

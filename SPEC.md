@@ -8,9 +8,10 @@ The user presses a hotkey once, then talks. Two modes:
 
 - **agent** (default): each spoken part becomes a user message to ONE persistent agent session (Claude through the
   Agent SDK, or ChatGPT through the Codex SDK). The agent acts at once and keeps acting.
-  It works in its OWN environment (on Linux a headless sway compositor with its own seat and cursor) so the user can keep
-  working on their desktop. It acts on the user's desktop only when they ask for it, with a visible agent cursor drawn
-  over their screen.
+  It works on the user's own screens (desktop "user", all monitors) with a visible agent cursor drawn over the monitor
+  it acts on. Each tool takes a monitor name or "all"; none means the main screen (setting `mainScreen`). The agent's
+  own headless desktop (on Linux a sway compositor with its own seat and cursor, desktop "own") is for background work
+  that the user asks for.
 - **dictate**: each spoken part is typed into the focused window of the user's desktop.
 
 Speech recognition runs locally by default (`src/speech`, section "1.0 daemon"). The engine `cloud` sends speech to
@@ -80,7 +81,7 @@ Events (daemon -> subscribed clients):
 | `typed` | `text` (dictate mode wrote it) |
 | `agent_text` | `text` (one assistant text block, whole) |
 | `action` | `tool`, `desktop` ("own","user"), `label` (short human text, e.g. "Click Save at 812,440"), `x`?, `y`? |
-| `cursor` | `desktop`, `x`, `y`, `phase` ("move","click","drag","type","hide") |
+| `cursor` | `desktop`, `x`, `y`, `phase` ("move","click","drag","type","hide"). On `user`, x and y are desktop pixels: the box around all monitors starts at 0,0. The overlay draws one layer window per monitor and shows the cursor on the monitor that holds the point |
 | `peek` | `path` (absolute jpg), `seq`, `w`, `h` (frame size), `cx`, `cy` (agent cursor in frame pixels or null) |
 | `done` | `ok` bool, `summary` (last assistant text, max 300 chars), `ms`, `firstMs` (send to first tool call, null without one), `cost`? |
 | `error` | `source` ("stt","audio","agent","desk","ipc","settings","speech","login","memory"), `message` (plain sentence, no secrets) |
@@ -201,7 +202,8 @@ New settings (validation in `src/settings.js` only; a file without them loads un
 | `voiceEl` | `auto` | the Greek voice: `auto` or an installed Greek id of `speech.tts.voices()` |
 | `voiceRate` | `1.0` | 0.8 to 1.5, step 0.1 |
 | `voiceVolume` | `1.0` | 0.1 to 1.0, step 0.1: the loudness of the voice reply |
-| `shellAccess` | `false` | boolean. `false`: the agent has no shell, no file writes and no web fetch (the tools `Bash`, `Write`, `Edit`, `NotebookEdit`, `WebFetch` are off). `true`: each shell command runs in the SDK's OS sandbox (Linux bubblewrap, macOS seatbelt; Windows: the SDK's own backend when present), cannot read logins or Pilot's folders, change start-up files or reach local sockets, and every command that is not read-only asks in the confirmation pill. A change starts a new agent (the running turn ends) |
+| `mainScreen` | `"auto"` | string: `auto` or a monitor name such as `DP-1`. The monitor the agent looks at and works on when a tool names none. `auto`: the monitor that had the focus when the daemon started, else the one at 0,0. A name that is not connected falls back to `auto`. A change applies to the next tool call |
+| `shellAccess` | `true` | boolean. `false`: the agent has no shell, no file writes and no web fetch (the tools `Bash`, `Write`, `Edit`, `NotebookEdit`, `WebFetch` are off). `true`: each shell command runs in the SDK's OS sandbox (Linux bubblewrap, macOS seatbelt; Windows: the SDK's own backend when present), cannot read logins or Pilot's folders, change start-up files or reach local sockets, and no command asks the user. A change starts a new agent (the running turn ends) |
 | `dictationStyle` | `clean` | `clean` (fillers out, spoken punctuation and numbers), `verbatim` (as spoken), `polish` (clean, then a grammar-only fix by `providers.complete` of the set provider; late (1.2 s), failed or changed meaning types the clean text) |
 | `instantCommands` | `true` | boolean: common commands (scroll, tabs, zoom, keys, open an app or a site) run at once with no model call (`src/instant.js`); `false` sends every request to the agent |
 | `speechEngine` | `local` | `local`, `cloud` |
@@ -298,56 +300,25 @@ Privacy: the feed, popups, `agent_text`, `done` summaries, `action` labels, erro
 (keys, tokens, passwords, card numbers and more become `[redacted]`). It is the one redact of the app; the confirm
 question uses it too. The agent CLIs run with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
-## Confirmations (1.0 safety, src/safety.js)
+## Safety (src/safety.js)
 
-Every agent action is checked before it runs, for both providers: the Claude hook (Bash, Read, Write, Edit, ...) and the
-`mcp__pc__*` tools (Claude in process, ChatGPT through the stdio bridge). Three outcomes:
-- **deny**: never runs (sudo, wide deletes, disk erase, fork bomb, downloaded scripts, Defender off, the control socket, ...).
-- **ask**: high risk. The action waits for the user. Classes (`risk`): `send` (send, submit, post, reply; Return in a
-  chat or text field; typed text with a line break; page scripts that change the page), `delete` (file deletes,
-  `git reset --hard`, Shift+Delete, Delete buttons), `pay`, `secret` (a password field, a key or password-like text,
-  a sign-in submit), `publish` (git push, npm publish, deploys, Publish buttons), `install`, `command` (kill, services,
-  permissions, start-up files, system settings), `close` (Ctrl+W, Ctrl+Q, Alt+F4).
+Pilot asks the user nothing. Installing Pilot gives the agent full permission: Claude runs with `permissionMode:
+bypassPermissions`, and no tool call, command, file write, web fetch or desktop action waits for an answer. There is no
+`confirm` event or command and no confirmation pill. The user stops the agent with Stop, `new` or Escape twice.
+
+Every agent action is still checked in code before it runs, for both providers: the Claude hook (Bash, Read, Write,
+Edit, ...) and the `mcp__pc__*` tools. Two outcomes:
+- **deny**: never runs, and the agent gets the reason (sudo, wide deletes, disk erase, fork bomb, downloaded scripts,
+  logins and keys, the control socket, Pilot's own folders and start-up files, local addresses, ...). The line a Return
+  runs in a terminal (the text typed since the last Return joined with the new text) gets the deny rules.
 - **allow**: everything else.
 
-Return asks unless the focus is a single-line search field (web), a terminal (the typed line is checked then) or a
-document app. Return means any Return key (Return, Enter, KP_Enter, ISO_Enter, Linefeed); in a terminal ctrl+j, ctrl+m
-and ctrl+o too. The terminal line is the text typed since the last Return joined with the new text: it gets the deny
-rules and the ask rules. Space counts as Return outside terminals and documents, and on a web page it asks when the
-focused element is a risky button or link. A button or link name is its accessible name, visible text and label
-together, after removing hidden characters (zero-width, bidi, fillers) and with NFKC and Latin look-alikes folded; the
-risk words cover en, el, de, fr, es, it, pt, nl, pl, tr, ru, uk, ar, hi, zh, ja and ko. Pixel `click`: an element of
-the last `elements_list` table of that desktop whose bounds hold the point (the smallest) is classified like
-`element_act` press; else the click runs on Pilot's own desktop, and on the user's screen it asks when the window under
-the point is a browser, mail or chat app, or cannot be read. A right click runs.
-`web_eval` is for reading: it asks for every sign of a page write (write methods by name, alias, `.call` or brackets,
-DOM property assignments, network and storage APIs, reflection, `this`, frames). It runs in an isolated world where
-password, one-time-code and card fields read as empty (value, value attribute, HTML, FormData, selection), and frames
-give no window. One question at a time; while it is open every other agent call is refused, so the agent cannot act or
-answer behind the user's back. A timeout (45 s), Stop, `new`, a provider change or no daemon (standalone stdio server)
-is a no. The agent gets the reason; the feed gets the question and the outcome.
-A password field on a web page (`type=password`, or autocomplete `current-password`, `new-password`, `one-time-code`)
-asks too (risk `secret`), also when the field check of the tool could not read the element: `web_type` then asks in
-`src/web.js` through the same gate. One yes types it once; the question never holds the text. The agent tools and the
-instant commands share one browser connection per desk (`sharedWeb` in `src/tools.js`). The Codex tool calls wait up to
-120 s (`tool_timeout_sec` of the MCP registration and the app-server call), so the 45 s question is not cut off.
+Secrets stay out of logs, events and images: `src/redact.js` masks keys in every text, and password fields are black in
+every image that goes to the model. A password field takes typed text with no question.
 
-| ev | fields |
-|---|---|
-| `confirm` | `id` (32 hex characters, random), `text` (plain sentence: "The agent wants to ..."; keys and passwords are never in it), `risk` (a class above). Also sent to a new subscriber while open. |
-| `confirmed` | `id`, `allow` bool, `why` ("allowed", "denied", "timeout", "stopped"): the UIs hide the pill |
+`ui.key` (runtime folder, mode 0600) still exists: a socket client may send `ui` with it, and nothing needs that now.
 
-| cmd | fields | effect |
-|---|---|---|
-| `ui` | `key` (the 64 lower-case hex characters of `ui.key`) | this socket connection becomes a trusted UI (it may answer `confirm`) until it closes. A wrong key: `error` (source "ipc") "The UI key is wrong. Read it again from ui.key." to that client only. A bad field: `error` (source "ipc") |
-| `confirm` | `id` (32 lower-case hex), `allow` (boolean) | answers the open question. Only a trusted UI may answer: the app's in-process client (`app/bridge.js`), or a socket client after a good `ui`. Any other client gets `error` (source "ipc") "Only the Pilot app or bar can answer a question." and the question stays open. A bad field: `error` (source "ipc"). An id that is not open (answered, timed out, unknown): `error` (source "ipc") to that client only |
-
-`ui.key` (runtime folder, mode 0600): 32 random bytes as 64 hex characters, a new key at each daemon start, deleted
-when the daemon closes. Only the user's own processes can read it, so a web page or another user cannot answer a
-question. The Linux bar reads it and sends `ui` once after it connects.
-
-UIs: Allow needs a pointer click on Allow, after the pill shows for 0.5 s, or Alt+A. Enter and Space never allow.
-Deny: a click on Deny or Escape. Kill switch: the stop key, and Escape twice within 1 s in a focused Pilot window (the
+Kill switch: the stop key, and Escape twice within 1 s in a focused Pilot window (the
 Electron windows and the Linux widget), stop the agent and the mic. A global double Escape needs a key grab that does
 not consume Escape (Hyprland `bindn`); Pilot adds none.
 

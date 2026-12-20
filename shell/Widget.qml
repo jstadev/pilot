@@ -534,5 +534,4 @@ PanelWindow {
       }
     }
   }
-  ConfirmPill { runtime: win.pilot.runtime }
 }

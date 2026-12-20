@@ -139,9 +139,26 @@ export class NativeDesk extends UserPointer {
     return { w: await n.screen.width(), h: await n.screen.height() };
   }
 
-  // JPEG of the user's screen at the size of size() times scale (a HiDPI grab has more pixels than points).
-  async screenshot(desktop, { scale = 1, quality = 80 } = {}) {
+  // The one screen nut-js grabs, as the monitor list of the tools. Another monitor name is an error with the real name.
+  async monitors(desktop) {
+    const { w, h } = await this.size(desktop);
+    this.known = [{ name: 'main', x: 0, y: 0, w, h, scale: 1, main: true }];
+    return this.known;
+  }
+
+  monitorSummary() { return this.known?.length ? `main ${this.known[0].w}x${this.known[0].h} at 0,0 (main)` : ''; }
+
+  async region(desktop, monitor) {
+    const [m] = await this.monitors(desktop);
+    if (monitor !== undefined && monitor !== null && !['main', 'all'].includes(monitor)) throw new Error(`No monitor named "${monitor}". Monitors: main ${m.w}x${m.h}.`);
+    return { ...m, name: monitor === 'all' ? 'all' : m.name };
+  }
+
+  // JPEG of the user's screen at the size of size() times scale (a HiDPI grab has more pixels than points). monitor: only
+  // the one screen exists here, so "main" and "all" are the same.
+  async screenshot(desktop, { scale = 1, quality = 80, monitor } = {}) {
     this.check(desktop);
+    if (monitor !== undefined) await this.region(desktop, monitor);
     await this.access('screen');
     const n = await this.nut();
     const s = await this.size(desktop);

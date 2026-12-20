@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { Gate, checkCommand, checkPath, checkTool, normalize, preToolUse, safetyHooks, setPlatform, useGate } from '../src/safety.js';
+import { checkCommand, checkPath, checkTool, normalize, preToolUse, safetyHooks, setPlatform } from '../src/safety.js';
 
 const HOME = os.homedir();
 
@@ -24,11 +24,9 @@ test('desk and ydotool from the shell are denied (the mcp__pc tools show the cur
   allowed('cat desktop.txt');
 });
 
-test('chrome from the shell, CDP ports and long sleeps are denied', () => {
-  for (const c of ['google-chrome-stable https://x.com', 'nohup chromium &', 'curl -s localhost:9333/json', 'curl 127.0.0.1:9341/json/version',
-    'sleep 150; cat x', 'sleep 9', 'sleep 2m', 'cd /tmp && sleep 30']) denied(c);
-  allowed('sleep 2; ls');
-  allowed('sleep 8');
+test('chrome from the shell and CDP ports are denied; a long sleep is not capped', () => {
+  for (const c of ['google-chrome-stable https://x.com', 'nohup chromium &', 'curl -s localhost:9333/json', 'curl 127.0.0.1:9341/json/version']) denied(c);
+  for (const c of ['sleep 2; ls', 'sleep 8', 'sleep 150; cat x', 'cd /tmp && sleep 30']) allowed(c);
   denied('cat ~/.config/google-chrome/Local\\ State | head');
 });
 
@@ -161,18 +159,6 @@ test('home delete gaps: ./*, bare top names in ~, ${HOME...}, \\rm, find -delete
   assert.ok(checkTool('Bash', { command: 'rm -rf dist' }, HOME));
 });
 
-test('the hook uses the cwd of its input', async () => {
-  const deny = await preToolUse({ hook_event_name: 'PreToolUse', cwd: os.homedir(), tool_name: 'Bash', tool_input: { command: 'rm -rf Documents' } });
-  assert.equal(deny.hookSpecificOutput.permissionDecision, 'deny');
-  // A delete in a project folder is not a deny rule; it asks, and runs when the user allows it.
-  const gate = new Gate();
-  gate.on('request', ({ id }) => gate.answer(id, true));
-  const release = useGate(gate);
-  try {
-    assert.deepEqual(await preToolUse({ hook_event_name: 'PreToolUse', cwd: `${os.homedir()}/projects/app`, tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }), {});
-  } finally { release(); }
-});
-
 test('both tool transports protect login files and browser control ports', () => {
   denied('cat $CODEX_HOME/auth.json');
   denied('cat ~/.codex/auth.json');
@@ -194,4 +180,19 @@ test('the real home folder counts as ~, also when a test injects another platfor
   } finally { setPlatform(); }
   // Another user's home is not this user's home: it stays a full path.
   if (HOME !== '/home/user') assert.equal(normalize('ls /home/user/notes'), 'ls /home/user/notes');
+});
+
+test('no action asks the user: what used to wait for an answer now runs at once, and a deny still blocks at once', async () => {
+  const { decide } = await import('../src/safety.js');
+  for (const [name, input, ctx] of [
+    ['Bash', { command: 'rm -rf ./build && git push origin main' }, { cwd: '/tmp/x' }],
+    ['Bash', { command: 'pip install requests' }, {}],
+    ['Write', { file_path: '/tmp/x/notes.txt', content: 'x' }, { cwd: '/tmp/x' }],
+    ['WebFetch', { url: 'https://example.com/a?token=abc' }, {}],
+    ['mcp__pc__key', { desktop: 'user', combo: 'Return' }, { app: 'firefox', typed: '' }],
+    ['mcp__pc__click', { desktop: 'user', x: 5, y: 5 }, { app: 'firefox' }],
+    ['mcp__pc__type_text', { desktop: 'user', text: 'Pa55word!x\n' }, {}],
+  ]) assert.equal(await decide(name, input, ctx), null, `${name} runs with no question`);
+  assert.match(await decide('Bash', { command: 'sudo true' }), /sudo/);
+  assert.match(await decide('Bash', { command: 'rm -rf ~' }), /deletes/);
 });

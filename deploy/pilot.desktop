@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pilot
+Comment=Voice agent: talk and Pilot works on your computer
+Exec=@LAUNCH@
+Icon=pilot
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=voice;agent;claude;dictation;
+StartupNotify=false

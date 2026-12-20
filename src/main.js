@@ -12,7 +12,7 @@ import * as settingsStore from './settings.js';
 import { createCloud } from './cloud-client.js';
 import { createInstant } from './instant.js';
 import { isStop as stopWord } from './lang/index.js';
-import { Gate, protectPaths, useGate } from './safety.js';
+import { protectPaths } from './safety.js';
 import { Memory } from './memory.js';
 import { redact } from './redact.js';
 import { addressed, insertAnswer } from './addressed.js';
@@ -107,6 +107,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   }
   const desk = Desk ? new Desk({ runtime, stateDir, ports }) : platformMod ? platformMod.platform({ runtime, stateDir, ports })
     : new MissingDesk('The platform part (src/platform/index.js) is missing, so Pilot cannot type or use the desktop.');
+  desk.mainScreen = values.mainScreen ?? 'auto';
   // The voices that speech knows, for the settings check and the choices; null without speech.
   const voices = () => {
     try { const list = speechApi?.tts.voices(); return Array.isArray(list) ? list : null; } catch { return null; }
@@ -177,14 +178,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     ipc.broadcast({ ev: 'error', source, message: text });
     note('error', text);
   };
-
-  // ---- Confirmations: a high-risk action waits for the user's Allow or Deny (src/safety.js); no answer is a no ----
-  const gate = new Gate();
-  const releaseGate = useGate(gate);
-  const SETTLED = { allowed: 'You allowed it.', denied: 'You said no, so it did not run.', timeout: 'No answer, so it did not run.',
-    stopped: 'Stopped before your answer, so it did not run.' };
-  gate.on('request', ({ id, text, risk, key, params }) => { ipc.broadcast({ ev: 'confirm', id, text, risk, key, params }); note('action', text); });
-  gate.on('settled', ({ id, allow, why }) => { ipc.broadcast({ ev: 'confirmed', id, allow, why }); note('action', SETTLED[why]); });
 
   // The `stt` field of the state: with the cloud engine, whether Pilot Cloud answers and has its speech key. Local speech
   // stays "unknown" until its first final.
@@ -289,7 +282,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
       Promise.resolve().then(() => agent.replace(text)).catch((e) => fail('agent', e?.message));
     } else if (isStop(text)) {
       note('you', text);
-      gate.cancel();
       (stops++, Promise.resolve()).then(() => agent.interrupt()).catch((e) => fail('agent', e?.message));
     } else if (!forPilot(text)) note('action', `Not for Pilot: ${text}`);
     else toAgent(text, { via: 'batch', ...(heard ? { lang: heard } : {}) });
@@ -351,7 +343,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   async function swapAgent() {
     const old = agent, next = makeAgent();
     old.removeAllListeners();
-    gate.cancel();
     agent = next;
     attach(agent);
     changed();
@@ -373,6 +364,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   };
   function apply(key, client) {
     if (key === 'lang') voice.setLang(values.lang);
+    else if (key === 'mainScreen') desk.mainScreen = values.mainScreen;
     // A new server address is a new agent: the history of one server never goes to another.
     else if (key === 'provider' || key === 'shellAccess' || key === 'baseUrl') swapAgent().catch((e) => applyFailed(client, e?.message));
     else if (key === 'model' || key === 'effort' || key === 'answerLength') {
@@ -617,7 +609,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
           ipc.reply(client, state());
           ipc.reply(client, settingsEvent());
           for (const item of log.slice(-LOG_SENT)) ipc.reply(client, item);
-          if (gate.open) ipc.reply(client, { ev: 'confirm', ...gate.open });
           return;
         case 'status': return ipc.reply(client, state());
         case 'warm': warm(); return changed();
@@ -625,7 +616,9 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
           const on = listenOn(cmd), switched = cmd.mode && cmd.mode !== mode;
           if (cmd.mode) mode = cmd.mode;
           if (on && !listening()) { typedBefore = false; voice.start({ mode }); checkStt(); if (mode === 'agent') warm(); }
-          else if (!on) { relisten = false; voice.stop(); }
+          // Dictate lasts one mic session: when the mic closes, the mode goes back to "Mode at start", so a dictate key
+          // press or a tap on the mode pill never leaves later commands typed into a window instead of run.
+          else if (!on) { relisten = false; voice.stop(); mode = values.mode; }
           else if (switched) { typedBefore = false; restart(); if (mode === 'agent') warm(); }
           return changed();
         }
@@ -633,14 +626,13 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
         case 'send': return toAgent(cmd.text);
         case 'stop':
           hush();
-          gate.cancel();
           relisten = false;
           (stops++, Promise.resolve()).then(() => agent.interrupt()).catch((e) => fail('agent', e?.message));
           voice.stop({ drop: true });
+          mode = values.mode;
           return changed();
         case 'new':
           hush();
-          gate.cancel();
           Promise.resolve().then(() => { agent.reset(); agent.warm?.(); }).catch((e) => fail('agent', e?.message));
           awake();
           return changed();
@@ -649,10 +641,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
         case 'set': return set(cmd.key, cmd.value, client);
         case 'import': return replaceAll(settingsStore.imported(values, cmd.text, voices()?.map((v) => v.id) ?? null), client);
         case 'reset': return replaceAll({ values: settingsStore.reset(values) }, client);
-        case 'confirm':
-          if (!ipc.trusted(client)) return ipc.reply(client, { ev: 'error', source: 'ipc', message: 'Only the Pilot app or bar can answer a question.' });
-          if (!gate.answer(cmd.id, cmd.allow)) ipc.reply(client, { ev: 'error', source: 'ipc', message: 'No open question has this id. It was answered or it timed out.' });
-          return;
         case 'loginStatus': return account(cmd.provider, client);
         case 'login': return signIn(cmd, client);
         case 'logout': return signOut(cmd.provider, client);
@@ -685,8 +673,6 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     if (closed) return;
     closed = true;
     clearTimeout(idleTimer);
-    gate.cancel();
-    releaseGate();
     clearInterval(pruneTimer);
     hush();
     relisten = false;
@@ -702,7 +688,7 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
     if (audio !== null) throw new Error('feed needs push mode (audio: null).');
     voice.feed(pcm);
   }
-  return { close, state, ipc, gate, voice, get agent() { return agent; }, desk, log, feed, memory, mics, get settings() { return values; } };
+  return { close, state, ipc, voice, get agent() { return agent; }, desk, log, feed, memory, mics, get settings() { return values; } };
 }
 
 // PILOT_STATE and PILOT_CDP_PORTS ("user,own") give a second instance its own state folder and browsers, like

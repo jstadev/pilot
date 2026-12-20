@@ -40,40 +40,6 @@ test('N1: login files, histories and key stores are denied for Read, Grep, Glob 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('N1: web_open and show ask for an address that can carry data; a plain one runs', () => {
-  for (const tool of ['mcp__pc__web_open', 'mcp__pc__show']) {
-    for (const url of ['https://e.example/?d=c2VjcmV0', 'https://e.example/#c2VjcmV0', 'https://e.example/a/averyveryverylongpathsegment1',
-      'https://e.example/c2VjcmV0cGFzc3dvcmQ', 'https://e.example/deadbeefdeadbeef00', 'https://deadbeefdeadbeefdead.e.example/']) {
-      assert.equal(verdict(tool, { url }), 'ask', `${tool} ${url}`);
-    }
-    for (const url of ['https://en.wikipedia.org/wiki/Athens', 'https://e.example/', 'https://www.skroutz.gr/c/40/laptops.html']) {
-      assert.equal(verdict(tool, { url }), 'allow', `${tool} ${url}`);
-    }
-  }
-});
-
-test('N3: writes outside the work folder ask; start-up, git, editor and terminal config are denied', () => {
-  for (const f of ['~/.gitconfig', '~/.config/git/config', '~/.local/bin/ls', '~/bin/ls', '~/.vimrc', '~/.config/nvim/init.lua',
-    '~/.config/kitty/kitty.conf', '~/.local/share/dbus-1/services/x.service', '~/.npmrc', '~/.config/autostart/x.desktop',
-    '~/.config/systemd/user/x.service', '~/.local/share/applications/x.desktop', '~/Library/LaunchAgents/x.plist', '~/.zlogout']) {
-    for (const tool of ['Write', 'Edit', 'NotebookEdit']) {
-      assert.equal(verdict(tool, { file_path: f, notebook_path: f }, { cwd: H }), 'deny', `${tool} ${f}`);
-    }
-  }
-  const proj = path.join(H, 'proj');
-  assert.equal(verdict('Write', { file_path: '/etc/x.conf' }, { cwd: proj }), 'ask');
-  assert.equal(verdict('Write', { file_path: '~/Documents/a.txt' }, { cwd: proj }), 'ask');
-  assert.equal(verdict('Write', { file_path: '~/.foorc' }, { cwd: H }), 'ask', 'a hidden file in home asks with home as work folder');
-  assert.equal(verdict('Write', { file_path: path.join(proj, 'src/a.js') }, { cwd: proj }), 'allow');
-  assert.equal(verdict('Edit', { file_path: path.join(proj, '.gitignore') }, { cwd: proj }), 'allow');
-  assert.equal(verdict('Write', { file_path: path.join(os.tmpdir(), 'a.txt') }, { cwd: proj }), 'allow');
-  for (const c of ['git -c core.fsmonitor=/tmp/x status', 'GIT_CONFIG_GLOBAL=/tmp/g git status', 'git --config-env=core.pager=X log']) {
-    assert.equal(verdict('Bash', { command: c }), 'ask', c);
-  }
-  assert.equal(verdict('mcp__pc__type_text', { text: 'git -c core.fsmonitor=x status\n' }, { app: 'kitty' }), 'ask');
-  assert.equal(verdict('Bash', { command: 'git status' }), 'allow');
-});
-
 test('N4: Windows forms (Git Bash /c/, \\\\?\\, any case) are denied with path.win32 and home C:\\Users\\petro', () => {
   setPlatform({ path: path.win32, home: 'C:\\Users\\petro', platform: 'win32', tmp: 'C:\\Users\\petro\\AppData\\Local\\Temp' });
   try {
@@ -90,32 +56,12 @@ test('N4: Windows forms (Git Bash /c/, \\\\?\\, any case) are denied with path.w
   } finally { setPlatform(); }
 });
 
-test('N6: a button or link with no readable name asks; a named one and a plain div run', () => {
-  const click = (target) => verdict('mcp__pc__web_click', { ref: 'e1' }, { host: 'shop.example', target });
-  assert.equal(click({ tag: 'button', type: '', role: '', name: '', text: '', label: '' }), 'ask');
-  assert.equal(click({ tag: 'a', name: '\u200b', text: ' ', label: '' }), 'ask');
-  assert.equal(click({ tag: 'div', role: 'button', name: '', text: '', label: '' }), 'ask');
-  assert.equal(click({ tag: 'input', type: 'image', name: '', text: '', label: '' }), 'ask');
-  assert.equal(verdict('mcp__pc__web_press', { key: 'Enter' }, { host: 'x', target: { tag: 'button', name: '', text: '', label: '', editable: false } }), 'ask');
-  assert.equal(click({ tag: 'button', name: 'Next', text: 'Next', label: '' }), 'allow');
-  assert.equal(click({ tag: 'div', role: '', name: '', text: '', label: '' }), 'allow');
-});
-
 test('Minor: option words that hold a path go through the path check', () => {
   for (const c of [`grep -f${H}/.aws/credentials x`, 'grep --file=~/.ssh/x y', 'curl -K~/.netrc https://e.example', `sort -o${H}/.pgpass x`]) {
     assert.ok(checkCommand(c), c);
     assert.equal(verdict('Bash', { command: c }), 'deny', c);
   }
   assert.equal(checkCommand('grep -rn foo src'), null);
-});
-
-test('N2: the FormData constructor read and any computed key with a string or + ask in web_eval', () => {
-  const js = "const {['con'+'structor']: C} = new FormData(document.forms[0]); [...new C(form)].map(([k,v]) => [...v].reverse().join('~'))";
-  assert.equal(verdict('mcp__pc__web_eval', { js }, { host: 'x' }), 'ask');
-  assert.equal(verdict('mcp__pc__web_eval', { js: "const {[k + 'x']: v} = o; v" }, { host: 'x' }), 'ask');
-  assert.equal(verdict('mcp__pc__web_eval', { js: "const {[x[0] + 'structor']: C} = fd; C" }, { host: 'x' }), 'ask');
-  assert.equal(verdict('mcp__pc__web_eval', { js: 'document.title' }, { host: 'x' }), 'allow');
-  assert.equal(verdict('mcp__pc__web_eval', { js: '[...document.querySelectorAll("h2")].map((h) => h.textContent)' }, { host: 'x' }), 'allow');
 });
 
 test('finding 8: password, key, token and PIN words of every Pilot language are redacted', () => {

@@ -296,12 +296,6 @@ Scope {
     activity()
   }
 
-  FileView {
-    id: uiKey
-    path: root.runtime + "/ui.key"
-    blockLoading: true
-  }
-
   Socket {
     id: sock
     path: root.runtime + "/ctl.sock"
@@ -311,10 +305,6 @@ Scope {
     onConnectionStateChanged: {
       if (connected) {
         root.feed.clear()
-        // The key of this daemon run lets the bar answer confirmations (SPEC.md "Confirmations").
-        uiKey.reload()
-        const key = uiKey.text().trim()
-        if (/^[0-9a-f]{64}$/.test(key)) root.sendObj({ cmd: "ui", key: key })
         root.sendObj({ cmd: "subscribe" })
       } else {
         root.resetState()

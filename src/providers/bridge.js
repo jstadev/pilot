@@ -7,10 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { connectTools } from '../mcp-server.js';
-import { ASK_MS } from '../safety.js';
-
-// A tool call can wait ASK_MS for the user's answer in the safety pill, then act and read the page.
-export const TOOL_TIMEOUT_MS = ASK_MS + 75000;
+// One tool call (a page load, a long wait, a slow app) may take a long time: no short cap ends a task. 15 minutes.
+export const TOOL_TIMEOUT_MS = 15 * 60 * 1000;
 
 const script = fileURLToPath(new URL('../mcp-server.js', import.meta.url));
 

@@ -27,22 +27,6 @@ async function trustedAfterKey(ipc, key) {
   return { trusted, errors: errors.join('') };
 }
 
-test('S1 a second daemon on a busy socket leaves the ui.key of the running daemon as it was', async () => {
-  const runtime = path.join(tmp(), 'run');
-  const ipc = new Ipc({ runtime });
-  await ipc.start();
-  try {
-    const before = fs.readFileSync(ipc.keyFile, 'utf8');
-    await assert.rejects(new Ipc({ runtime }).start(), /Another Pilot daemon/);
-    const now = fs.readFileSync(ipc.keyFile, 'utf8');
-    assert.equal(now, before);
-    // The bar reads ui.key on each connect: the key in the file must still open the confirm door.
-    const { trusted, errors } = await trustedAfterKey(ipc, now);
-    assert.equal(errors, '');
-    assert.equal(trusted, true);
-  } finally { ipc.close(); }
-});
-
 test('S1 the same on a Windows named pipe path', async (t) => {
   const cwd = process.cwd(), dir = tmp(), runtime = path.join(dir, 'run');
   process.chdir(dir);
@@ -81,28 +65,3 @@ test('S3 the client passes a 429 of Pilot Cloud on with its status and sentence'
 });
 
 // The real caller: createDaemon (src/main.js) starts the Ipc. Stand-ins for the agent, desk and voice parts.
-test('S1 round trip: a second createDaemon on the same runtime fails, and the bar can still answer a confirm', async () => {
-  const { createDaemon } = await import('../src/main.js');
-  const { EventEmitter } = await import('node:events');
-  class Agent extends EventEmitter { warm() {} send() {} interrupt() {} reset() {} close() {} get state() { return { agent: 'idle', session: null, model: 'opus' }; } }
-  class Desk extends EventEmitter { hypr() { return Promise.resolve(''); } start() { return Promise.resolve(); } close() {} get ownUp() { return true; } setPeek() {} }
-  class Voice extends EventEmitter { constructor() { super(); this.listening = false; this.state = 'off'; } start() {} retag() {} setLang() {} stop() {} }
-  const runtime = path.join(tmp(), 'run');
-  const make = () => createDaemon({ runtime, stateDir: tmp(), settingsFile: path.join(tmp(), 'config.json'), bindsFile: null, config: { model: 'opus' },
-    provider: { createAgent: () => new Agent() }, speech: null, platform: null, Desk, Voice });
-  const d = await make();
-  try {
-    await assert.rejects(make(), /Another Pilot daemon/);
-    const sock = net.connect(path.join(runtime, 'ctl.sock'));
-    let buf = '';
-    sock.setEncoding('utf8');
-    sock.on('data', (c) => { buf += c; });
-    await new Promise((r) => sock.once('connect', r));
-    sock.write(JSON.stringify({ cmd: 'ui', key: fs.readFileSync(path.join(runtime, 'ui.key'), 'utf8') }) + '\n');
-    sock.write(JSON.stringify({ cmd: 'confirm', id: 'a'.repeat(32), allow: false }) + '\n');
-    for (const end = Date.now() + 2000; !buf.includes('\n') && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
-    sock.destroy();
-    // A trusted client hears that no question is open; an untrusted one would hear "Only the Pilot app or bar can answer".
-    assert.match(buf, /No open question has this id/);
-  } finally { await d.close(); }
-});

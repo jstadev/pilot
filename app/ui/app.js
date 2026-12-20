@@ -2,7 +2,7 @@
 // core's events (SPEC.md) and sends control commands through window.pilot (preload.cjs). Text goes in by textContent.
 import { ACTION_MS, MODEL_ID, PROVIDER_GROUPS, answerMs, basic, errorMs, hotkeyFrom, keyLabel, providerError, providerGroup, providerName } from './lib.js';
 import { choice, setting, translator } from './i18n.js';
-import { useTranslator } from './confirm.js';
+import './killswitch.js';
 import './history.js';
 
 const pilot = window.pilot;
@@ -834,7 +834,6 @@ pilot.onEvent(deliver);
 hello = await pilot.call('hello');
 if (hello.i18n && typeof hello.i18n.strings === 'object') {
   t = translator(hello.i18n.strings);
-  useTranslator(t);
   document.documentElement.lang = hello.i18n.lang;
   document.documentElement.dir = hello.i18n.dir === 'rtl' ? 'rtl' : 'ltr';
 }

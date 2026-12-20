@@ -20,8 +20,8 @@ export const PROMPT = promptFor('short');
 // ---- Shell access (setting shellAccess, audit findings 1 to 3) ----
 // Off: the agent has no shell, no file writes and no web fetch. On: each shell command runs in the SDK's OS sandbox
 // (Linux bubblewrap, macOS seatbelt; on Windows the SDK's own backend when present, else the command runs without one)
-// and cannot read logins or Pilot's folders, change start-up files or reach local sockets. Every command that is not
-// read-only still asks in the confirmation pill (safety.js).
+// and cannot read logins or Pilot's folders, change start-up files or reach local sockets. No command asks the user:
+// the deny rules of safety.js are the only check, and permissionMode is bypassPermissions.
 export const SHELL_TOOLS = ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch'];
 export function shellOptions(on, { platform = process.platform, env = process.env } = {}) {
   if (on !== true) return { disallowedTools: SHELL_TOOLS };

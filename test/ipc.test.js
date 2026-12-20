@@ -305,8 +305,8 @@ test('toggle shortcuts: start, stop in the same mode, switch to the other mode w
     // Talking, the dictation key: dictation, still listening.
     assert.deepEqual(await press('dictate').then((s) => [s.listening, s.mode]), [true, 'dictate']);
     assert.deepEqual(d.voice.tag, { mode: 'dictate' });
-    // Dictating, the dictation key: the mic stops.
-    assert.deepEqual(await press('dictate').then((s) => [s.listening, s.mode]), [false, 'dictate']);
+    // Dictating, the dictation key: the mic stops, and the mode goes back to "Mode at start" (agent).
+    assert.deepEqual(await press('dictate').then((s) => [s.listening, s.mode]), [false, 'agent']);
     // Off, the talk key: agent mode starts; the talk key again stops it.
     assert.deepEqual(await press('agent').then((s) => [s.listening, s.mode]), [true, 'agent']);
     assert.deepEqual(await press('agent').then((s) => [s.listening, s.mode]), [false, 'agent']);
@@ -451,7 +451,7 @@ test('set validates, saves, applies and broadcasts; a bad value leaves the file 
       keys: { talk: 'SUPER + CTRL + T', dictate: 'SUPER + ALT + D', stop: 'SUPER + ALT + X', peek: 'SUPER + ALT + P' },
       popups: true, popupSeconds: 5, pill: 'always', answerLength: 'short', lineHeight: 1.6, voiceReply: true, voice: 'auto',
       voiceEl: 'auto', voiceRate: 1, voiceVolume: 1, speechEngine: 'local', sttModel: 'auto', theme: 'system', cloudUrl: '', cloudToken: false, dictationStyle: 'clean', instantCommands: true, memory: true, historyDays: 30,
-      addressCheck: true, micDevice: 'default', uiLanguage: 'auto', shellAccess: false });
+      addressCheck: true, micDevice: 'default', uiLanguage: 'auto', shellAccess: true, mainScreen: 'auto' });
     assert.deepEqual(Object.keys(ev.options), ['provider', 'model', 'effort', 'answerLength', 'mode', 'voice', 'voiceEl', 'voiceRate',
       'voiceVolume', 'lang', 'speechEngine', 'sttModel', 'micDevice', 'dictationStyle', 'historyDays', 'theme', 'lineHeight', 'uiLanguage', 'pill', 'popupSeconds']);
     assert.deepEqual(ev.options.lang.slice(0, 2), [{ value: 'auto', label: 'Automatic' }, { value: 'mix', label: 'Greek and English' }]);

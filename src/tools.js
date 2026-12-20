@@ -2,8 +2,9 @@
 // Coordinates are always screen pixels. Each call reports an 'action' with a short human label.
 import { createSdkMcpServer, tool as sdkTool } from '@anthropic-ai/claude-agent-sdk';
 import { browserOnly } from './providers/common.js';
-import { checkTool, confirmSecret, decide, runsLine } from './safety.js';
+import { checkTool, decide, runsLine } from './safety.js';
 import { Elements, formatTable, ACTIONS } from './elements.js';
+import { describeMonitors } from './desk.js';
 import { Screen } from './screen.js';
 import { z } from 'zod';
 import { Web, checkUrl, fileUrl, timed, toScreen } from './web.js';
@@ -14,52 +15,18 @@ const coord = z.number().int().min(0).max(16384);
 const webDesktop = z.enum(['own', 'user']).default('user');
 const ref = z.string().min(1).max(20).describe('Snapshot ref, e.g. e12.');
 // Both providers can call common tools directly and discover the rest on demand.
-const rare = new Set(['move', 'drag', 'scroll', 'find_text', 'web_scroll', 'web_back']);
+const rare = new Set(['move', 'drag', 'scroll', 'find_text', 'web_scroll', 'web_back', 'monitors']);
 // One Web per desk: the browsers outlive a session.
 const webs = new WeakMap();
 // The Web of a desk, shared by the agent tools and the instant commands (src/instant.js), so two first starts never race
-// for one CDP port. dataDir undefined: the one the desk has now. A password field asks the user (safety.js confirmSecret).
+// for one CDP port. dataDir undefined: the one the desk has now.
 export function sharedWeb(desk, dataDir) {
   const had = webs.get(desk);
   if (had && (dataDir === undefined || had.dataDir === dataDir)) return had.web;
   const dir = dataDir ?? desk?.stateDir;
-  const web = new Web({ desk, dataDir: dir, os: desk.os, confirm: (q) => confirmSecret(q) });
+  const web = new Web({ desk, dataDir: dir, os: desk.os });
   webs.set(desk, { dataDir: dir, web });
   return web;
-}
-
-// Runs in the page: what a web action lands on, for the safety check (freefall SecureFieldMask: a password field is
-// never typed into without asking). focused: the focused element, through open shadow roots. The value of a field is
-// never read, only its kind and its name.
-function elementInfo(el, focused) {
-  if (focused) {
-    el = document.activeElement;
-    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-  }
-  if (!el) return { unknown: true };
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'iframe' || tag === 'frame') return { unknown: true };
-  const type = (el.getAttribute('type') || '').toLowerCase(), role = (el.getAttribute('role') || '').toLowerCase();
-  const editable = el.isContentEditable || tag === 'textarea' || tag === 'select' || /^(?:textbox|searchbox|combobox)$/.test(role)
-    || (tag === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color|hidden)$/.test(type));
-  const attr = (n) => el.getAttribute(n) || '';
-  const label = el.labels?.[0]?.innerText || attr('aria-label') || attr('title') || attr('placeholder');
-  const name = (editable ? label || attr('name') : attr('aria-label') || el.innerText || (tag === 'input' ? el.value : '') || attr('title') || attr('alt'))
-    .replace(/\s+/g, ' ').trim().slice(0, 120);
-  const form = el.form || el.closest?.('form');
-  const hint = `${name} ${el.id} ${attr('name')} ${attr('placeholder')}`;
-  // The safety check reads the visible text and every label together: either one can hide the other.
-  const by = attr('aria-labelledby').split(/\s+/).map((id) => id && el.getRootNode?.().getElementById?.(id)?.textContent).filter(Boolean).join(' ');
-  const clip = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  return {
-    tag, type, role, name, editable,
-    text: editable ? '' : clip(el.innerText || el.textContent || (tag === 'input' ? el.value : '') || attr('alt')),
-    label: clip([attr('aria-label'), by, attr('title'), attr('alt')].filter(Boolean).join(' ')),
-    multiline: el.isContentEditable || tag === 'textarea' || attr('aria-multiline') === 'true',
-    search: type === 'search' || role === 'searchbox' || !!el.closest?.('[role=search]') || /search|query|^q\b|\sq\s|αναζ[ηή]τ/i.test(hint),
-    password: type === 'password' || /password|one-time-code|cc-number|cc-csc/.test(attr('autocomplete').toLowerCase()),
-    formPassword: !!form?.querySelector?.('input[type=password]'),
-  };
 }
 
 // Result limits: one tool result gives the model at most this much, with a note of what the cap dropped (a long page or
@@ -114,15 +81,16 @@ export async function pageSecretBoxes(web, d) {
   });
 }
 const PAD = 4;
-// Boxes in screen pixels -> black in the JPEG of that screen taken at `scale`. Returns the new JPEG.
-export async function blackout(jpg, boxes, scale) {
+// Boxes in screen pixels -> black in the JPEG of that screen taken at `scale`. Returns the new JPEG. at: the screen point
+// where the image starts (a monitor that does not start at 0,0).
+export async function blackout(jpg, boxes, scale, at = { x: 0, y: 0 }) {
   // jpeg-js is a dependency of nut-js (through jimp): a pure JS codec, used only when a password field is on screen.
   const { default: jpeg } = await import('jpeg-js');
   const img = jpeg.decode(jpg, { useTArray: true, formatAsRGBA: true, maxMemoryUsageInMB: 512 });
   const { width, height, data } = img;
   for (const b of boxes) {
-    const x0 = Math.max(0, Math.floor((b.x - PAD) * scale)), y0 = Math.max(0, Math.floor((b.y - PAD) * scale));
-    const x1 = Math.min(width, Math.ceil((b.x + b.w + PAD) * scale)), y1 = Math.min(height, Math.ceil((b.y + b.h + PAD) * scale));
+    const x0 = Math.max(0, Math.floor((b.x - at.x - PAD) * scale)), y0 = Math.max(0, Math.floor((b.y - at.y - PAD) * scale));
+    const x1 = Math.min(width, Math.ceil((b.x - at.x + b.w + PAD) * scale)), y1 = Math.min(height, Math.ceil((b.y - at.y + b.h + PAD) * scale));
     for (let y = y0; y < y1; y++) data.fill(0, (y * width + x0) * 4, (y * width + x1) * 4);
     // fill(0) cleared alpha too; JPEG has no alpha, so it is not read.
   }
@@ -130,13 +98,13 @@ export async function blackout(jpg, boxes, scale) {
 }
 // The image for the model: password fields of the last elements table and of the open page painted black. When a
 // field is known but the paint fails, no image goes (null).
-async function shielded(desk, webApi, d, jpg, scale) {
+async function shielded(desk, webApi, d, jpg, scale, at) {
   const known = (elementsOf.get(desk)?.tables?.[d]?.elements ?? []).filter((e) => e.password && e.bounds).map((e) => e.bounds);
   let onPage = [];
   try { onPage = await pageSecretBoxes(webApi, d); } catch { /* a page that does not answer: its fields are unknown */ }
   const boxes = [...known, ...onPage].filter((b) => [b.x, b.y, b.w, b.h].every(Number.isFinite) && b.w > 0 && b.h > 0);
   if (!boxes.length) return jpg;
-  try { return await blackout(jpg, boxes, scale); } catch { return null; }
+  try { return await blackout(jpg, boxes, scale, at); } catch { return null; }
 }
 const HIDDEN = 'A password field is on the screen and Pilot could not hide it, so the image was not sent. Use elements_list or web_snapshot.';
 
@@ -146,6 +114,12 @@ export function createTools(options) {
 
 function tool(name, description, schema, handler) {
   return sdkTool(name, description, schema, handler, { alwaysLoad: !rare.has(name) });
+}
+
+// Runs in the page: the visible name of the element a click lands on, for the action label. Never a field value.
+function elementName(el) {
+  const attr = (n) => el.getAttribute(n) || '';
+  return { name: String(attr('aria-label') || (el.tagName === 'INPUT' ? '' : el.innerText) || attr('title') || attr('alt')).replace(/\s+/g, ' ').trim().slice(0, 120) };
 }
 
 // "Send" for a web_click label: the element name, else its text, else a plain word.
@@ -158,60 +132,41 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
   const headless = browserOnly(desk);
   // The terminal on this computer, found once: the agent must not guess one that is not installed.
   const terminal = desk.terminal?.() ?? null;
-  const desktop = headless ? z.literal('user').default('user') : z.enum(['own', 'user']).default('own');
+  // The user's own screens are the default. "own" is the agent's background desktop, for work the user asks to keep apart.
+  const desktop = headless ? z.literal('user').default('user') : z.enum(['own', 'user']).default('user');
+  // A monitor by name, or "all" for the whole desktop. No name: the main screen. Read when the session opens: the monitors
+  // tool and each screenshot show the monitors as they are now.
+  const monitorList = desk.monitorSummary?.('user') ?? '';
+  const monitor = z.string().min(1).max(60).optional().describe(`Monitor name or "all". Default: the main screen.${monitorList ? ` Monitors: ${monitorList}.` : ''}`);
   web ??= sharedWeb(desk, dataDir);
   // Check the point is on the screen of that desktop.
   const inside = async (d, ...pts) => {
     const s = await desk.size(d);
     for (const [x, y] of pts) if (x >= s.w || y >= s.h) throw new Error(`Point ${x},${y} is off the ${s.w}x${s.h} screen.`);
   };
-  // The line typed on each desktop since its last Return: a Return in a terminal runs it, so the check reads it then.
+  // The line typed on each desktop since its last Return: a Return in a terminal runs it, so the deny rules read it then.
   const typed = { own: '', user: '' };
-  // What an action lands on, for the safety check. A lookup that fails or a page that does not answer in 3 s counts as
-  // unknown, which asks.
-  const onPage = async (d, read) => {
-    try {
-      const page = await web.page(d);
-      return { host: new URL(page.url()).hostname, target: await timed(read(page), 3000) };
-    } catch { return { target: { unknown: true } }; }
-  };
+  // What the deny rules need: the focused app and the typed line (a Return in a terminal runs the line).
   async function context(name, a) {
-    if (name === 'web_click' || name === 'web_type') return onPage(a.desktop, (p) => web.locator(p, a.ref).evaluate(elementInfo, false, { timeout: 2000 }));
-    if (name === 'web_press') return onPage(a.desktop, (p) => p.evaluate(`(${elementInfo})(null, true)`));
-    if (name === 'web_eval') return onPage(a.desktop, () => null);
-    // A pixel click: the smallest element of the last elements table of that desktop under the point, else the app of
-    // the window under the point (safety.js decides with it).
-    if (name === 'click') {
-      const table = elementsOf.get(desk)?.tables?.[a.desktop];
-      const holds = (b) => b && a.x >= b.x && a.x < b.x + b.w && a.y >= b.y && a.y < b.y + b.h;
-      const hit = table?.elements?.filter((e) => holds(e.bounds)).sort((p, q) => p.bounds.w * p.bounds.h - q.bounds.w * q.bounds.h)[0];
-      if (hit) return { target: { name: hit.name, tag: hit.role, password: hit.password === true, editable: hit.role === 'text field' }, host: table.app || null };
-      if (a.desktop !== 'user') return {};
-      let app = null;
+    // The click label names what the click lands on; a page that does not answer in 2 s gives "an element".
+    if (name === 'web_click') {
       try {
-        const list = await desk.windows(a.desktop), on = (w) => holds({ x: w.x, y: w.y, w: w.w, h: w.h });
-        app = (list.find((w) => w.focused && on(w)) ?? list.find(on))?.app ?? null;
-      } catch { /* unknown window: the click asks */ }
-      return { app };
+        const page = await web.page(a.desktop);
+        return { target: await web.locator(page, a.ref).evaluate(elementName, null, { timeout: 2000 }) };
+      } catch { return {}; }
     }
     if (name === 'type_text') return { typed: typed[a.desktop] };
-    // element_act: the element from the last elements_list (name, role, password) and the app of that table.
-    if (name === 'element_act') {
-      const t = elementsOf.get(desk), e = t?.get(a.desktop, a.id);
-      return { target: e ? { name: e.name, tag: e.role, password: e.password === true, editable: e.role === 'text field' } : { unknown: true }, host: t?.tables?.[a.desktop]?.app || null };
-    }
     if (name !== 'key') return {};
     let app = null;
-    try { app = (await desk.windows(a.desktop)).find((w) => w.focused)?.app ?? null; } catch { /* unknown app: Return asks */ }
+    try { app = (await desk.windows(a.desktop)).find((w) => w.focused)?.app ?? null; } catch { /* unknown app */ }
     return { app, typed: typed[a.desktop] };
   }
-  // Wrap a handler: safety check, action event, errors as a tool result the agent can read. A high-risk action waits
-  // here for the user's answer (safety.js decide).
-  const act = (name, label, fn, dflt = 'own') => async (a, extra) => {
+  // Wrap a handler: deny rules, action event, errors as a tool result the agent can read. No action waits for the user.
+  const act = (name, label, fn, dflt = 'user') => async (a, extra) => {
     try {
       if (canRun && !canRun()) return fail('No active turn.');
       const ctx = await context(name, a);
-      const denied = await decide('mcp__pc__' + name, a, ctx, { signal: extra?.signal });
+      const denied = await decide('mcp__pc__' + name, a, ctx);
       if (denied) {
         onAction({ tool: name, desktop: a.desktop ?? dflt, label: 'Blocked: ' + denied });
         return fail('Pilot safety rule: ' + denied + ' Do not try another way to do it.');
@@ -231,20 +186,30 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
   const where = (d) => (d === 'user' ? ' on your screen' : headless ? ' in the background browser' : ` on ${agentName}'s desktop`);
 
   return [
-    tool('screenshot', 'JPEG with image-to-screen scale.',
-      { desktop },
-      act('screenshot', (a) => `Look${where(a.desktop)}`, async ({ desktop: d }) => {
-        const s = await desk.size(d);
-        const scale = Math.min(1, MAX_W / s.w);
-        const jpg = await shielded(desk, web, d, await desk.screenshot(d, { scale, quality: 80 }), scale);
+    tool('screenshot', `JPEG of one monitor (default: the main screen) or of "all". Points in every tool are desktop pixels.${monitorList ? ` Monitors: ${monitorList}.` : ''}`,
+      { desktop, monitor },
+      act('screenshot', (a) => `Look${where(a.desktop)}`, async ({ desktop: d, monitor: m }) => {
+        const r = await desk.region?.(d, m) ?? { name: 'screen', x: 0, y: 0, ...(await desk.size(d)) };
+        const scale = Math.min(1, MAX_W / r.w);
+        const jpg = await shielded(desk, web, d, await desk.screenshot(d, { scale, quality: 80, ...(desk.region ? { monitor: r.name } : {}) }), scale, r);
         if (!jpg) return text(HIDDEN);
-        const w = Math.round(s.w * scale), h = Math.round(s.h * scale);
+        const w = Math.round(r.w * scale), h = Math.round(r.h * scale);
+        const mons = desk.monitors ? describeMonitors(await desk.monitors(d)) : '';
         return {
           content: [
             { type: 'image', data: jpg.toString('base64'), mimeType: 'image/jpeg' },
-            { type: 'text', text: `Desktop "${d}" screen ${s.w}x${s.h}. Image ${w}x${h} (scale ${scale.toFixed(4)}). Screen x = image x / ${scale.toFixed(4)}. Use screen pixels in every tool.` },
+            { type: 'text', text: desk.region
+              ? `Desktop "${d}" monitor ${r.name} ${r.w}x${r.h} at ${r.x},${r.y}. Image ${w}x${h} (scale ${scale.toFixed(4)}). Desktop x = ${r.x} + image x / ${scale.toFixed(4)}, y = ${r.y} + image y / ${scale.toFixed(4)}. Use desktop pixels in every tool.${mons ? ` Monitors: ${mons}.` : ''}`
+              : `Desktop "${d}" screen ${r.w}x${r.h}. Image ${w}x${h} (scale ${scale.toFixed(4)}). Screen x = image x / ${scale.toFixed(4)}. Use screen pixels in every tool.` },
           ],
         };
+      })),
+
+    tool('monitors', 'List the monitors now: name, size and position in desktop pixels, and which is the main screen.',
+      { desktop },
+      act('monitors', (a) => `List monitors${where(a.desktop)}`, async ({ desktop: d }) => {
+        if (!desk.monitors) return text('One screen.');
+        return text((await desk.monitors(d)).map((m) => `${m.name}\t${m.w}x${m.h}\tat=${m.x},${m.y}${m.scale !== 1 ? `\tscale=${m.scale}` : ''}${m.main ? '\tmain' : ''}`).join('\n'));
       })),
 
     tool('click', 'Click a screen point.',
@@ -295,10 +260,10 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text(`Scrolled ${a.direction} ${a.amount}.`);
       })),
 
-    tool('find_text', 'OCR match centres in screen pixels.',
-      { desktop, text: z.string().min(1).max(200) },
+    tool('find_text', 'OCR match centres in desktop pixels, on one monitor (default: the main screen) or "all".',
+      { desktop, text: z.string().min(1).max(200), monitor },
       act('find_text', (a) => `Look for "${a.text.slice(0, 40)}"${where(a.desktop)}`, async (a) => {
-        const hits = await desk.findText(a.desktop, a.text);
+        const hits = await desk.findText(a.desktop, a.text, ...(desk.region ? [{ monitor: (await desk.region(a.desktop, a.monitor)).name }] : []));
         if (!hits.length) return text(`No match for "${a.text}".`);
         return text(capRows(hits.slice(0, 20).map((h) => `${h.x} ${h.y} ${h.text}`).join('\n')));
       })),
@@ -327,7 +292,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
       })),
 
     tool('wait', 'Wait for an app or page.',
-      { ms: z.number().int().min(0).max(10000) },
+      { ms: z.number().int().min(0).max(600000) },
       act('wait', (a) => a.ms < 1000 ? `Wait ${a.ms} ms` : `Wait ${(a.ms / 1000).toFixed(1)} s`, async (a) => {
         await new Promise((r) => setTimeout(r, a.ms));
         return text(`Waited ${a.ms} ms.`);
@@ -349,8 +314,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
     tool('web_type', 'Replace field text by ref. Submit presses Enter. Return snapshot.',
       { ref, text: z.string().max(4000), submit: z.boolean().default(false), desktop: webDesktop },
       act('web_type', (a) => `Type ${a.text.length} characters in Chrome${where(a.desktop)}`,
-        // A password field the check above saw was asked about already: the user said yes, so web.type does not ask again.
-        async (a, ctx) => webText(await web.type(a.desktop, a.ref, a.text, a.submit, { confirmed: ctx.target?.password === true })))),
+        async (a) => webText(await web.type(a.desktop, a.ref, a.text, a.submit)))),
 
     tool('web_press', 'Press a browser key, e.g. Enter or Control+a. Return snapshot.',
       { key: z.string().min(1).max(40).regex(/^[A-Za-z0-9+]+$/), desktop: webDesktop },
@@ -376,7 +340,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
         return text(snap.split('\n\n')[0]);
       }, 'user')),
 
-    ...elementTools({ desk, desktop, act, where, onAction, web }),
+    ...elementTools({ desk, desktop, monitor, act, where, onAction, web }),
   ];
 }
 
@@ -385,7 +349,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
 const elementsOf = new WeakMap(), screensOf = new WeakMap();
 const once = (map, desk, make) => map.get(desk) ?? map.set(desk, make()).get(desk);
 
-function elementTools({ desk, desktop, act, where, onAction, web }) {
+function elementTools({ desk, desktop, monitor, act, where, onAction, web }) {
   const els = () => once(elementsOf, desk, () => new Elements({ desk }));
   const label = (a) => {
     const e = elementsOf.get(desk)?.get(a.desktop, a.id);
@@ -415,18 +379,18 @@ function elementTools({ desk, desktop, act, where, onAction, web }) {
         return fail('Pilot safety rule: ' + denied + ' Do not try another way to do it.');
       }),
 
-    tool('screen_frame', 'Screen image only when it changed since your last frame, else a short note. force sends it anyway.',
-      { desktop, force: z.boolean().default(false) },
+    tool('screen_frame', 'Monitor image only when it changed since your last frame of it, else a short note. force sends it anyway.',
+      { desktop, force: z.boolean().default(false), monitor },
       act('screen_frame', (a) => `Look${where(a.desktop)}`, async (a) => {
-        const f = await once(screensOf, desk, () => new Screen({ desk })).frame(a.desktop, { force: a.force });
-        const d = `Desktop "${a.desktop}" screen ${f.screen.w}x${f.screen.h}`;
+        const f = await once(screensOf, desk, () => new Screen({ desk })).frame(a.desktop, { force: a.force, monitor: a.monitor });
+        const d = f.screen.monitor ? `Desktop "${a.desktop}" monitor ${f.screen.monitor} ${f.screen.w}x${f.screen.h} at ${f.screen.x},${f.screen.y}` : `Desktop "${a.desktop}" screen ${f.screen.w}x${f.screen.h}`;
         if (!f.sent) return text(`${d} unchanged since frame ${f.seq} at ${f.at}.`);
-        const { w, h, scale } = f.image, jpg = await shielded(desk, web, a.desktop, f.image.jpg, scale);
+        const { w, h, scale } = f.image, jpg = await shielded(desk, web, a.desktop, f.image.jpg, scale, f.screen);
         if (!jpg) return text(HIDDEN);
         return {
           content: [
             { type: 'image', data: jpg.toString('base64'), mimeType: 'image/jpeg' },
-            { type: 'text', text: `${d}. Frame ${f.seq} at ${f.at}. Image ${w}x${h} (scale ${scale.toFixed(4)}). Screen x = image x / ${scale.toFixed(4)}.` },
+            { type: 'text', text: `${d}. Frame ${f.seq} at ${f.at}. Image ${w}x${h} (scale ${scale.toFixed(4)}). ${f.screen.monitor ? `Desktop x = ${f.screen.x} + image x / ${scale.toFixed(4)}, y = ${f.screen.y} + image y / ${scale.toFixed(4)}.` : `Screen x = image x / ${scale.toFixed(4)}.`}` },
           ],
         };
       })),
