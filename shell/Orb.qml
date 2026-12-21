@@ -32,59 +32,71 @@ Item {
   Accessible.name: "Pilot " + tip
 
   // ------------------------------------------------------------ glass body
+  // A solid glass marble, not a see-through ring: a deep base, a bright curved highlight, a gradient rim and a glow of
+  // the state colour around it, so it stands out on light and dark windows alike.
+  // The outer glow and the drop shadow.
   Repeater {
-    model: root.glass ? 3 : 0
+    model: root.glass ? 4 : 0
     Rectangle {
       required property int index
-      x: -index
-      y: 3 - index
-      width: root.width + 2 * index
+      x: -2 - index * 2
+      y: x + (index < 2 ? 2 : 0)
+      width: root.width - 2 * x
       height: width
       radius: width / 2
-      color: "#000000"
-      opacity: 0.1 - index * 0.025
+      color: index < 2 ? "#000000" : root.c2
+      opacity: index < 2 ? 0.22 - index * 0.08 : (root.orbState === "idle" ? 0.10 : 0.22) - (index - 2) * 0.08
+      Behavior on color { ColorAnimation { duration: 220 } }
     }
   }
   Rectangle {
     visible: root.glass
     anchors.fill: parent
     radius: width / 2
-    color: "#6610131c"
-    Rectangle {
-      anchors.fill: parent
-      radius: parent.radius
-      gradient: Gradient {
-        GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.30) }
-        GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.07) }
-        GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.15) }
-      }
+    // The deep base: nearly opaque, a little purple.
+    gradient: Gradient {
+      GradientStop { position: 0; color: "#f22a2340" }
+      GradientStop { position: 1; color: "#f5100c1c" }
     }
-    // The soft glow of the state colour under the wave.
+    // The state colour glows up from inside the bottom.
     Rectangle {
-      width: parent.width * 0.7
-      height: width
-      radius: width / 2
-      anchors.centerIn: parent
+      width: parent.width * 0.86
+      height: width * 0.62
+      radius: height / 2
+      anchors.horizontalCenter: parent.horizontalCenter
+      y: parent.height * 0.42
       color: root.c2
-      opacity: root.orbState === "idle" ? 0.08 : 0.2 + 0.25 * root.lvl
+      opacity: root.orbState === "idle" ? 0.18 : 0.32 + 0.25 * root.lvl
       Behavior on color { ColorAnimation { duration: 220 } }
       Behavior on opacity { NumberAnimation { duration: 120 } }
     }
-    // A small top highlight, then the bright rim.
+    // The curved glass highlight on the top half.
     Rectangle {
-      x: parent.width * 0.22
-      y: parent.height * 0.08
-      width: parent.width * 0.56
-      height: parent.height * 0.22
+      x: parent.width * 0.16
+      y: parent.height * 0.06
+      width: parent.width * 0.68
+      height: parent.height * 0.36
       radius: height / 2
-      color: Qt.rgba(1, 1, 1, 0.16)
+      gradient: Gradient {
+        GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.42) }
+        GradientStop { position: 1; color: Qt.rgba(1, 1, 1, 0.02) }
+      }
     }
+    // The rim: bright on top, darker at the bottom (two rings).
     Rectangle {
       anchors.fill: parent
       radius: parent.radius
       color: "transparent"
-      border.width: 1.2
-      border.color: Qt.rgba(1, 1, 1, 0.32)
+      border.width: 1.5
+      border.color: Qt.rgba(1, 1, 1, 0.55)
+    }
+    Rectangle {
+      anchors.fill: parent
+      anchors.margins: 1.5
+      radius: width / 2
+      color: "transparent"
+      border.width: 1
+      border.color: Qt.rgba(0, 0, 0, 0.35)
     }
   }
 
