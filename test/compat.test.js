@@ -12,7 +12,7 @@ import * as settingsStore from '../src/settings.js';
 import * as providersMod from '../src/providers/index.js';
 import { createAgent, complete, ensureAgent } from '../src/providers/index.js';
 import { MAX_ROUNDS, NO_TOOLS, baseUrlOf, retryAfter } from '../src/providers/compat.js';
-import { BIG_CONTEXT, NOT_SIGNED_IN } from '../src/providers/common.js';
+import { BIG_CONTEXT, GO_ON, NOT_SIGNED_IN } from '../src/providers/common.js';
 
 
 const KEY = 'sk-test-0123456789abcdef';
@@ -475,4 +475,51 @@ test('complete: dictation polish works for a compat provider; bad input and 401 
   stop.abort();
   await assert.rejects(complete('ollama', { system: 'Fix.', text: 'x', model: 'm', baseUrl: s.url, signal: stop.signal }), /Stopped/);
   assert.equal(s.requests.length, 3);
+});
+
+// ---- v8: one request, one turn; narration; facts in the prompt ----
+test('compat: a question after tool work is narration; the loop answers once with the default and the second answer is the result', async (t) => {
+  const s = await server(t, (req, body, n, res) => sse(res, [toolCall('windows', { desktop: 'own' }), text('Θέλεις A ή B;'), toolCall('windows', { desktop: 'own' }, 'call_2'), text('Επέλεξα A. Έγινε.')][n]));
+  const { agent } = make(t, s.url);
+  const texts = [], narrations = [];
+  agent.on('text', (x) => texts.push(x));
+  agent.on('narration', (x) => narrations.push(x));
+  const d = await turn(agent, 'κάνε το');
+  assert.deepEqual([d.ok, d.summary], [true, 'Επέλεξα A. Έγινε.']);
+  assert.deepEqual(narrations, ['Θέλεις A ή B;']);
+  assert.deepEqual(texts, ['Επέλεξα A. Έγινε.']);
+  assert.equal(s.requests.length, 4);
+  const sent = s.requests[2].body.messages.filter((m) => m.role === 'user').map((m) => m.content);
+  assert.deepEqual(sent, ['κάνε το', GO_ON]);
+});
+
+test('compat: the self-answer happens once; a text before a tool call is narration; no tool work means no self-answer', async (t) => {
+  const first = [{ choices: [{ index: 0, delta: { content: 'Opening the page.' } }] }, ...toolCall('windows', { desktop: 'own' })];
+  const s = await server(t, (req, body, n, res) => sse(res, n === 0 ? first : n === 1 ? text('A or B?') : n === 2 ? text('Still A or B?') : text('never')));
+  const { agent } = make(t, s.url);
+  const texts = [], narrations = [];
+  agent.on('text', (x) => texts.push(x));
+  agent.on('narration', (x) => narrations.push(x));
+  const d = await turn(agent, 'do it');
+  assert.equal(d.summary, 'Still A or B?');
+  assert.deepEqual(narrations, ['Opening the page.', 'A or B?']);
+  assert.deepEqual(texts, ['Still A or B?']);
+  assert.equal(s.requests.length, 3);
+  // No tool work: a question stays the answer.
+  const s2 = await server(t, (req, body, n, res) => sse(res, text('Θες και αύριο;')));
+  const b = make(t, s2.url);
+  const d2 = await turn(b.agent, 'ο καιρός');
+  assert.equal(d2.summary, 'Θες και αύριο;');
+  assert.equal(s2.requests.length, 1);
+});
+
+test('compat: the system prompt carries the facts once per turn and the memory tool is offered', async (t) => {
+  const s = await server(t, (req, body, n, res) => sse(res, text('ok')));
+  const { agent, stateDir } = make(t, s.url);
+  agent.memory.remember('site', 'https://shop.example.gr', 'user');
+  await turn(agent, 'hello');
+  const r = s.requests[0].body;
+  assert.match(r.messages[0].content, /\[Pilot facts begin\][^]*- site: https:\/\/shop\.example\.gr/);
+  assert.ok(r.tools.some((x) => x.function.name === 'memory'));
+  assert.ok(fs.existsSync(path.join(stateDir, 'facts.json')));
 });

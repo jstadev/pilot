@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Agent, claudeEnv, DEFAULT_MODEL, PROMPT } from '../src/agent.js';
+import { GO_ON } from '../src/providers/common.js';
+import { Memory } from '../src/memory.js';
 
 // The SDK loads on the first warm or message (src/providers/claude.js); load it once, so each test runs the path of a
 // warm daemon. test/agent-binary.test.js covers the wait for the load and the binary.
@@ -595,4 +597,150 @@ test('a warm process that ends with no message gives no error; one that ends wit
   assert.deepEqual(errors, ['The agent stopped: check your connection and sign-in.']);
   agent.close();
   fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+// ---- v8: one request, one turn; narration; facts and the end of the last session in the prompt ----
+// Like scripted(), and it keeps the user messages that reached the stream.
+function scriptedSeen(turns) {
+  const seen = [];
+  let i = 0;
+  const fn = ({ prompt, options }) => {
+    fn.options = options;
+    async function* gen() {
+      for await (const m of prompt) { seen.push(m.message.content); yield { type: 'system', subtype: 'init', session_id: 'sess-new-5678' }; yield* turns[i++] ?? []; }
+    }
+    const it = gen();
+    it.interrupt = async () => {};
+    it.close = () => {};
+    return it;
+  };
+  fn.seen = seen;
+  return fn;
+}
+const toolTurn = (id) => [
+  { type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'mcp__pc__web_open', input: { url: 'https://example.org' } }] } },
+  { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text: 'Title: Example' }] }] } },
+];
+const say = (text) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+const result = (text) => ({ type: 'result', subtype: 'success', is_error: false, result: text, duration_ms: 100 });
+
+async function run(query, request, stateDir = tmp()) {
+  const agent = new Agent({ desk: fakeDesk(), config: {}, stateDir, query });
+  const ev = { texts: [], narrations: [], dones: [], states: [] };
+  agent.on('text', (t) => ev.texts.push(t));
+  agent.on('narration', (t) => ev.narrations.push(t));
+  agent.on('done', (d) => ev.dones.push(d));
+  agent.on('state', (s) => ev.states.push(s.agent));
+  const done = next(agent, 'done');
+  agent.send(request);
+  await done;
+  await new Promise((r) => setTimeout(r, 30));
+  return { agent, ...ev };
+}
+
+test('a turn that ends with a question it could answer itself: the loop answers once with the default, the question is narration', async () => {
+  const query = scriptedSeen([
+    [...toolTurn('t1'), say('Θέλεις «Verify yourself» ή «Verify an organization»;'), result('Θέλεις «Verify yourself» ή «Verify an organization»;')],
+    [...toolTurn('t2'), say('Επέλεξα το «Verify an organization». Η επαλήθευση ξεκίνησε.'), result('Επέλεξα το «Verify an organization». Η επαλήθευση ξεκίνησε.')],
+  ]);
+  const { agent, texts, narrations, dones, states } = await run(query, 'Κάνε την επαλήθευση.');
+  assert.deepEqual(query.seen, ['Κάνε την επαλήθευση.', GO_ON]);
+  assert.deepEqual(narrations, ['Θέλεις «Verify yourself» ή «Verify an organization»;']);
+  assert.deepEqual(texts, ['Επέλεξα το «Verify an organization». Η επαλήθευση ξεκίνησε.']);
+  assert.equal(dones.length, 1);
+  assert.deepEqual([dones[0].ok, dones[0].summary], [true, 'Επέλεξα το «Verify an organization». Η επαλήθευση ξεκίνησε.']);
+  assert.equal(states.includes('idle'), true);
+  assert.equal(states.indexOf('idle'), states.length - 1, 'the agent never goes idle between the question and the answer');
+  agent.close();
+});
+
+test('the self-answer is capped at once per request: a second question ends the turn as it is', async () => {
+  const query = scriptedSeen([
+    [...toolTurn('t1'), say('A or B?'), result('A or B?')],
+    [...toolTurn('t2'), say('Still not sure: A or B?'), result('Still not sure: A or B?')],
+    [say('Never reached.'), result('Never reached.')],
+  ]);
+  const { agent, texts, dones } = await run(query, 'do the thing');
+  assert.deepEqual(query.seen, ['do the thing', GO_ON]);
+  assert.deepEqual(texts, ['Still not sure: A or B?']);
+  assert.equal(dones.length, 1);
+  // The next request gets its own go-on.
+  const again = next(agent, 'done');
+  agent.send('and now another thing');
+  await again;
+  assert.equal(query.seen.at(-1), 'and now another thing');
+  agent.close();
+});
+
+test('no self-answer without tool work, for a question only the user can answer, or for a failed turn', async () => {
+  for (const [name, turns] of [
+    ['an answer from knowledge', [[say('Θες να σου πω και για αύριο;'), result('Θες να σου πω και για αύριο;')]]],
+    ['a password', [[...toolTurn('t1'), say('Which password should I type?'), result('Which password should I type?')]]],
+    ['a code', [[...toolTurn('t1'), say('Ποιος είναι ο κωδικός επαλήθευσης;'), result('Ποιος είναι ο κωδικός επαλήθευσης;')]]],
+    ['a failed turn', [[...toolTurn('t1'), say('No luck. Try again?\nRESULT: failed'), result('No luck. Try again?\nRESULT: failed')]]],
+  ]) {
+    const query = scriptedSeen(turns);
+    const { agent, dones } = await run(query, 'do it');
+    assert.equal(query.seen.length, 1, name);
+    assert.equal(dones.length, 1, name);
+    agent.close();
+  }
+});
+
+test('narration: text before a tool call is never the answer; only the final text of the turn is', async () => {
+  const query = scriptedSeen([[
+    say('Click "Get verified".'), ...toolTurn('t1'), say('Needs business portfolio. Click Get started.'), ...toolTurn('t2'),
+    say('Η επαλήθευση ξεκίνησε.'), result('Η επαλήθευση ξεκίνησε.'),
+  ]]);
+  const { agent, texts, narrations, dones } = await run(query, 'verify');
+  assert.deepEqual(narrations, ['Click "Get verified".', 'Needs business portfolio. Click Get started.']);
+  assert.deepEqual(texts, ['Η επαλήθευση ξεκίνησε.']);
+  assert.equal(dones[0].summary, 'Η επαλήθευση ξεκίνησε.');
+  agent.close();
+});
+
+test('the prompt of a session carries the facts; the memory tool is registered; the prompt rules say how to finish in one turn', async () => {
+  const stateDir = tmp();
+  new Memory({ dir: stateDir }).remember('site', 'https://shop.example.gr', 'user');
+  const query = scriptedSeen([[say('ok'), result('ok')]]);
+  const { agent } = await run(query, 'hello', stateDir);
+  const prompt = query.options.systemPrompt.prompt;
+  assert.match(prompt, /\[Pilot facts begin\][^]*- site: https:\/\/shop\.example\.gr[^]*\[Pilot facts end\]/);
+  assert.ok(prompt.startsWith(PROMPT));
+  assert.equal(typeof query.options.mcpServers.pc.instance._registeredTools.memory?.handler, 'function');
+  assert.match(PROMPT, /Finish the whole task in this one turn/);
+  assert.match(PROMPT, /Never ask "should I continue\?"/);
+  assert.match(PROMPT, /Ask only when you cannot go on without the user/);
+  assert.match(PROMPT, /never end with a question/);
+  agent.close();
+});
+
+test('a session that ends by age starts the next one with a summary of the last turns; the user\'s New starts clean', async () => {
+  const stateDir = tmp();
+  const mem = new Memory({ dir: stateDir });
+  mem.start();
+  mem.said('Φτιάξε το κείμενο της διαφήμισης');
+  mem.use('u1', 'web_open', { url: 'https://business.facebook.com/ads' });
+  mem.result('u1', false, 'ok');
+  mem.end({ ok: true, summary: 'Το κείμενο είναι έτοιμο.', ms: 5 });
+  const old = Date.now() - 2 * 60 * 60 * 1000;
+  fs.writeFileSync(path.join(stateDir, 'session.json'), JSON.stringify({ id: 'sess-old-12345678', model: DEFAULT_MODEL, at: old, last: old }));
+  const query = scriptedSeen([[say('ok'), result('ok')]]);
+  const first = new Agent({ desk: fakeDesk(), config: {}, stateDir, query });
+  assert.equal(first.state.session, 'sess-old-12345678');
+  const done = next(first, 'done');
+  first.send('και τώρα το επόμενο');
+  await done;
+  const prompt = query.options.systemPrompt.prompt;
+  assert.match(prompt, /\[Pilot carry begin\][^]*Goal: Φτιάξε το κείμενο της διαφήμισης[^]*Done:[^]*Το κείμενο είναι έτοιμο\.[^]*\[Pilot carry end\]/);
+  assert.equal(query.options.resume, undefined, 'a new session, not a resume');
+  // Once the new session saved its first turn, the summary is gone.
+  assert.equal(first.carry, '');
+  first.close();
+  // New (reset) never carries.
+  fs.writeFileSync(path.join(stateDir, 'session.json'), JSON.stringify({ id: 'sess-old-12345678', model: DEFAULT_MODEL, at: old, last: Date.now() }));
+  const second = new Agent({ desk: fakeDesk(), config: {}, stateDir, query: scriptedSeen([[say('ok'), result('ok')]]) });
+  second.reset();
+  assert.equal(second.carry, '');
+  assert.doesNotMatch(second.prompt(), /Pilot carry/);
 });

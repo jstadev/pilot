@@ -40,13 +40,13 @@ class FakeVoice extends EventEmitter {
 }
 
 async function setup({ turn, values } = {}) {
-  const home = tmp();
+  const home = tmp(), stateDir = tmp();
   const provider = { createAgent: () => new FakeAgent() };
-  const d = await createDaemon({ runtime: path.join(tmp(), 'run'), stateDir: tmp(), settingsFile: path.join(home, 'config.json'), bindsFile: null,
+  const d = await createDaemon({ runtime: path.join(tmp(), 'run'), stateDir, settingsFile: path.join(home, 'config.json'), bindsFile: null,
     settings: { ...settingsStore.defaults(), ...values }, provider, speech: null, platform: null, Desk: FakeDesk, Voice: FakeVoice, turn });
   // The part says when the speaker stopped, as Voice does.
   const say = (text, { ago = 0, ...rest } = {}) => d.voice.emit('final', { text, engine: 'local', tag: { mode: 'agent' }, at: Date.now() - ago, ...rest });
-  return { d, agent: d.agent, say, end: () => d.close() };
+  return { d, agent: d.agent, say, stateDir, end: () => d.close() };
 }
 
 test('the log example: one sentence with a pause of 600 ms is one request in the agent session', async () => {
@@ -133,6 +133,42 @@ test('thanks and okay while a task runs start no turn and join no request', asyn
     assert.deepEqual(agent.calls.at(-1), ['send', 'Close the tab.']);
     assert.equal(agent.calls.length, 2);
     assert.ok(d.log.some((e) => e.kind === 'you' && e.text === 'Thank you.'), 'the feed still shows what you said');
+  } finally { await end(); }
+});
+
+test('stray words while a task runs (Bye, Okay, Ναι, noise) never replace or end it; a stop word still stops it', async () => {
+  const { agent, say, end, d } = await setup({ turn: { completeMs: 30, openMs: 100 }, values: { addressCheck: false } });
+  try {
+    say('Open the settings page.');
+    await tick(80);
+    for (const t of ['Bye.', 'Okay.', 'Ναι', 'Hmm', 'Thank you.']) say(t);
+    // An early (provisional) part is dropped the same way and is not marked as sent.
+    d.voice.emit('early', { text: 'Okay', tag: { mode: 'agent' }, at: Date.now(), from: Date.now() });
+    await tick(250);
+    assert.deepEqual(agent.calls, [['send', 'Open the settings page.']]);
+    say('Σταμάτα.');
+    await tick(60);
+    assert.deepEqual(agent.calls.at(-1), ['interrupt']);
+  } finally { await end(); }
+});
+
+test('narration of the agent goes to the day log only: no feed item, no agent_text, not the answer to insert', async () => {
+  const { d, agent, stateDir, end } = await setup({ values: { addressCheck: false } });
+  try {
+    const events = [];
+    d.ipc.broadcast = ((orig) => (ev) => { events.push(ev); return orig(ev); })(d.ipc.broadcast.bind(d.ipc));
+    agent.emit('narration', 'Click "Get verified". Key sk-ant-api03-abcdefghijklmnop');
+    agent.emit('text', 'Η επαλήθευση ξεκίνησε.');
+    agent.emit('done', { ok: true, summary: 'Η επαλήθευση ξεκίνησε.', ms: 10, firstMs: 5 });
+    await tick(50);
+    assert.deepEqual(events.filter((e) => e.ev === 'agent_text').map((e) => e.text), ['Η επαλήθευση ξεκίνησε.']);
+    assert.deepEqual(d.log.filter((e) => e.kind === 'claude').map((e) => e.text), ['Η επαλήθευση ξεκίνησε.']);
+    assert.equal(JSON.stringify([events, d.log]).includes('Get verified'), false);
+    const file = path.join(stateDir, 'log', new Date().toLocaleDateString('sv') + '.jsonl');
+    const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const narration = lines.filter((l) => l.kind === 'narration');
+    assert.equal(narration.length, 1);
+    assert.match(narration[0].text, /^Click "Get verified"\. Key \[redacted\]$/);
   } finally { await end(); }
 });
 

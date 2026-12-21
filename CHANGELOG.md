@@ -10,6 +10,10 @@ Each entry lists the changes that you notice as a user. The version numbers foll
   accessibility actions or a short borrow of the pointer when you pause.
 - No permission prompts and no blocked actions: installing Pilot is the permission. Pilot can change its own settings
   when you ask ("make the popup bigger").
+- Pilot finishes the whole task in one go: it picks a sensible default and names it, and asks you only for something
+  only you have (a password, a code, a document). Thanks, bye and okay never stop its work.
+- Pilot remembers facts you tell it or that it finds ("remember that ..."), and carries a short summary into a new
+  session. Secrets are never stored.
 - One sentence is one request: a short pause no longer splits it, and speech that continues a request joins it.
 - The popup shows only the result, in a glass card, with a typing effect. Popup text size setting (default 1.5).
 - New round glass pill with a live voice wave; purple is the main colour; the name on screen is always Pilot.

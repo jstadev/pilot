@@ -105,12 +105,16 @@ export function turnEnd(text) {
   return words.length >= (VERBS.has(words[i]) || QUESTION.has(words[i]) ? 3 : 4) ? 'complete' : 'open';
 }
 
-// Thanks and okay, with no request in them: while work runs they start no turn and join no request.
-const THANKS = set('thank thanks thx ευχαριστω ευχαριστουμε ok okay οκ οκει ενταξει alright great perfect nice cool fine good ωραια τελεια μπραβο καλα');
-const THANKS_MORE = set('you very much so a lot παρα πολυ σε σας και ολα');
+// Stray words, with no request in them: thanks, okay, bye, yes, noise ("Thank you." is also what a speech engine hears in
+// silence). While work runs they start no turn, join no request and end no task; stop words still stop it.
+const THANKS = set('thank thanks thx ευχαριστω ευχαριστουμε ok okay οκ οκει ενταξει alright great perfect nice cool fine good ωραια τελεια μπραβο καλα '
+  + 'bye goodbye γεια αντιο yes yeah yep yup sure right ναι μαλιστα σωστα');
+const THANKS_MORE = set('you very much so a lot bye bye παρα πολυ σε σας και ολα να σαι καλα τα λεμε');
 export function smallTalk(text) {
   const words = plain(text).filter((w) => w !== '?');
-  return words.length > 0 && words.length <= 5 && words.some((w) => THANKS.has(w)) && words.every((w) => THANKS.has(w) || THANKS_MORE.has(w));
+  if (!words.length || words.length > 5) return false;
+  if (words.every((w) => FILLER.has(w))) return true;
+  return words.some((w) => THANKS.has(w)) && words.every((w) => THANKS.has(w) || THANKS_MORE.has(w) || FILLER.has(w));
 }
 
 // "insert that", "type the answer", "γράψε την απάντηση": the whole part asks to type the last agent answer.

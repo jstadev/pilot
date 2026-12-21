@@ -127,7 +127,7 @@ export function clickName(t) {
   return n ? `"${n.length > 40 ? n.slice(0, 39) + '…' : n}"` : 'an element';
 }
 
-export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {}, web, agentName = 'Pilot', settings }) {
+export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {}, web, agentName = 'Pilot', settings, memory }) {
   const headless = browserOnly(desk);
   // The terminal on this computer, found once: the agent must not guess one that is not installed.
   const terminal = desk.terminal?.() ?? null;
@@ -329,6 +329,7 @@ export function toolDefinitions({ desk = {}, dataDir, canRun, onAction = () => {
 
     ...elementTools({ desk, desktop, monitor, act, where, web }),
     ...(settings ? [settingsTool(settings, act)] : []),
+    ...(memory ? [memoryTool(memory, act)] : []),
   ];
 }
 
@@ -412,5 +413,26 @@ function settingsTool(settings, act) {
       const refused = settings.set(a.key, coerce(spec?.type, a.value));
       if (refused) throw new Error(refused);
       return text(`${a.key} is now ${JSON.stringify(valueOf(settings.read().values, a.key))}.`);
+    }));
+}
+
+// ---- memory: lasting facts about the user (src/memory.js facts.json) ----
+// memory: the daemon's Memory. A fact that looks like a secret is refused there; every action is one plain result.
+function memoryTool(memory, act) {
+  return tool('memory',
+    'Pilot memory of lasting facts about the user: his site URL, ad account, business name, language, people, preferences. '
+    + 'action "remember" saves key and value (same key: it updates). action "recall" searches key and value by the words of query (no query: the most used). '
+    + 'action "forget" removes key. Recall before you ask the user for a fact. Never save a password, key, code or card number.',
+    { action: z.enum(['remember', 'recall', 'forget']), key: z.string().min(1).max(60).optional(), value: z.string().min(1).max(500).optional(), query: z.string().max(200).optional() },
+    act('memory', (a) => (a.action === 'recall' ? 'Read the memory' : 'Update the memory'), async (a) => {
+      if (a.action === 'recall') {
+        const facts = memory.recall(a.query ?? '');
+        return text(facts.length ? facts.map((f) => `${f.key}: ${f.value}`).join('\n') : 'No fact matches.');
+      }
+      if (!a.key) throw new Error(`${a.action} needs key.`);
+      if (a.action === 'forget') { memory.forgetFact(a.key); return text(`Forgot "${a.key}".`); }
+      if (a.value === undefined) throw new Error('remember needs key and value.');
+      const f = memory.remember(a.key, a.value, 'agent');
+      return text(`Saved "${f.key}".`);
     }));
 }

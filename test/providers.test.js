@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAgent } from '../src/providers/index.js';
-import { outcome, promptFor } from '../src/providers/common.js';
+import { GO_ON, outcome, promptFor } from '../src/providers/common.js';
 
 // The folders go at the end of the file: an agent closes after its test's own hooks and can still write in its folder.
 const made = [];
@@ -410,5 +410,44 @@ test('ChatGPT: a failed warm start gives no error; the message after it reports 
   assert.equal((await done).ok, false);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /^The agent stopped:/);
+  agent.close();
+});
+
+test('ChatGPT: text before a tool call is narration, the last text is the answer; a question after tool work is answered once with the default', async (t) => {
+  const stateDir = directory();
+  const createClient = fakeClient(async function* ({ input }) {
+    yield start;
+    if (input === GO_ON) { yield answer('Επέλεξα A. Έγινε.'); yield end; return; }
+    yield { type: 'item.completed', item: { type: 'agent_message', text: 'Click "Get verified".', phase: 'commentary' } };
+    yield { type: 'item.started', item: call };
+    yield { type: 'item.completed', item: { ...call, status: 'completed', result: { content: [{ type: 'text', text: 'Welcome' }] } } };
+    yield answer('Θέλεις A ή B;');
+    yield end;
+  });
+  const agent = createAgent({ provider: 'codex', stateDir, desk: {}, config: { cwd: stateDir }, createClient });
+  const texts = [], narrations = [], dones = [];
+  agent.on('text', (x) => texts.push(x));
+  agent.on('narration', (x) => narrations.push(x));
+  agent.on('done', (d) => dones.push(d));
+  const result = next(agent, 'done');
+  agent.send('κάνε το');
+  const done = await result;
+  assert.deepEqual([done.ok, done.summary], [true, 'Επέλεξα A. Έγινε.']);
+  assert.deepEqual(narrations, ['Click "Get verified".', 'Θέλεις A ή B;']);
+  assert.deepEqual(texts, ['Επέλεξα A. Έγινε.']);
+  assert.deepEqual(createClient.calls.map((c) => c.input.split('\n')[0]), ['κάνε το', GO_ON]);
+  assert.equal(dones.length, 1);
+  agent.close();
+});
+
+test('ChatGPT: the prompt carries the facts and the memory tool bridge is given the memory', async (t) => {
+  const stateDir = directory();
+  const createClient = fakeClient(async function* () { yield start; yield answer('ok'); yield end; });
+  const agent = createAgent({ provider: 'codex', stateDir, desk: {}, config: { cwd: stateDir }, createClient });
+  agent.memory.remember('site', 'https://shop.example.gr', 'user');
+  const result = next(agent, 'done');
+  agent.send('hello');
+  await result;
+  assert.match(createClient.calls[0].client.config.developer_instructions, /\[Pilot facts begin\][^]*- site: https:\/\/shop\.example\.gr/);
   agent.close();
 });

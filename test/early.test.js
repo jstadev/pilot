@@ -140,10 +140,10 @@ test('claude replace: one interrupt, the whole request runs, one done (no "Stopp
   assert.throws(() => agent.replace(42), /Empty/);
   assert.equal(query.seen.length, 2);
   // An idle agent just gets the message.
-  agent.replace('And tomorrow?');
+  agent.replace('And tomorrow.');
   for (let i = 0; i < 100 && dones.length < 2; i++) await tick(10);
   assert.equal(query.calls[0].interrupted, 1);
-  assert.equal(dones[1].summary, 'Did: And tomorrow?');
+  assert.equal(dones[1].summary, 'Did: And tomorrow.');
   agent.close();
 });
 

@@ -303,6 +303,8 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   let stops = 0; // counts stops: a request waiting for the focus (app notes) checks it
   voice.on('early', ({ text, tag, at, from }) => {
     if ((tag?.mode ?? mode) !== 'agent' || isStop(text) || insertAnswer(text) || !forPilot(text)) return;
+    // Thanks, okay or a noise word while work runs is no request: its final decides (it may carry more words).
+    if (smallTalk(text) && (held || running() || agent.state.agent !== 'idle')) return;
     early.add(text);
     earlyInstant.delete(text);
     const ran = hear(text, { at, from, provisional: true });
@@ -389,6 +391,8 @@ export async function createDaemon({ runtime = runtimeDir(), config = {}, stateD
   function attach(a) {
     a.on('state', changed);
     a.on('text', (raw) => { lastText = String(raw); const text = redact(lastText); ipc.broadcast({ ev: 'agent_text', text }); note('claude', text); });
+    // Text before a tool call is narration: the day log only, never the feed, a popup or the answer.
+    a.on('narration', (raw) => record({ at: Date.now(), kind: 'narration', text: redact(String(raw)).slice(0, LOG_TEXT) }));
     a.on('action', action);
     a.on('cursor', cursor);
     a.on('done', (d) => {

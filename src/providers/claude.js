@@ -3,7 +3,7 @@
 // The session id is kept in ~/.local/state/pilot/session.json and resumed after a daemon restart.
 import fs from 'node:fs';
 import { redact } from '../redact.js';
-import { NOT_SIGNED_IN, Provider, STOPPED, outcome, promptFor, stepInput, validateText } from './common.js';
+import { GO_ON, NOT_SIGNED_IN, Provider, STOPPED, asksTooMuch, outcome, promptFor, stepInput, validateText } from './common.js';
 import { authEvents, claudeEnv, claudeKey, subscriptionsEnabled } from './auth.js';
 
 export { claudeEnv } from './auth.js';
@@ -57,6 +57,9 @@ export class Agent extends Provider {
     this.inbox = null;
     this.unsent = [];      // texts sent since the session started; resent once if a resume fails at start
     this.lastText = '';
+    this.pending = '';     // the last text of the turn: narration when a tool call follows, else the answer
+    this.goneOn = false;   // the loop already answered a question of this request once
+    this.tools = 0;        // tool calls of this request
     this.turnAt = 0;
     this.firstMs = null;   // ms from the send that started this turn to its first tool call
     this.context = null;   // input tokens of the last model call (cache reads and writes included)
@@ -148,6 +151,9 @@ export class Agent extends Provider {
     this.firstMs = null;
     this.context = null;
     this.lastText = '';
+    this.pending = '';
+    this.goneOn = false;
+    this.tools = 0;
     this.stopped = false;
     this.authFailed = false;
     this.newSession = null;
@@ -171,7 +177,7 @@ export class Agent extends Provider {
       model: this.model,
       effort: this.effort,
       cwd: this.cwd,
-      systemPrompt: { type: 'custom', prompt: promptFor(this.answerLength, this.desk), snapshot: false },
+      systemPrompt: { type: 'custom', prompt: this.prompt(), snapshot: false },
       settingSources: [],
       strictMcpConfig: true,
       includePartialMessages: true,
@@ -181,7 +187,7 @@ export class Agent extends Provider {
       tools: BUILTINS,
       ...shellOptions(this.shellAccess),
       mcpServers: { pc: sdk.createTools({
-        agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings,
+        agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings, memory: this.memory,
         onAction: (a) => this.emit('action', { ...a, label: clean(a.label) }),
       }) },
       env,
@@ -222,11 +228,12 @@ export class Agent extends Provider {
           if (m.error) { if (AUTH_ERRORS.has(m.error)) this.authFailed = true; continue; }
           for (const b of m.message?.content ?? []) {
             if (b.type === 'text' && b.text.trim()) {
-              this.lastText = clean(b.text.trim());
-              const said = outcome(this.lastText).text;
-              if (said) this.emit('text', said);
+              this.narrate();
+              this.lastText = this.pending = clean(b.text.trim());
             }
             if (b.type === 'tool_use') {
+              this.narrate();
+              this.tools++;
               const input = stepInput(b.name, b.input);
               this.memory.use(b.id, b.name, input && Object.fromEntries(Object.entries(input).map(([k, v]) => [k, clean(v)])));
               if (this.firstMs === null) this.firstMs = Date.now() - this.turnAt;
@@ -254,6 +261,22 @@ export class Agent extends Provider {
           // The agent said the task did not succeed: a failed turn with its own words, not an error of the agent.
           const said = outcome(clean(m.result || this.lastText));
           const ok = worked && !said.failed;
+          // A question that the agent can answer itself, after real work: it is narration, and the loop answers it once.
+          if (worked && !said.failed && !replaced && !waiting && !this.goneOn && this.tools > 0 && asksTooMuch(said.text)) {
+            this.goneOn = true;
+            this.narrate();
+            this.lastText = '';
+            this.inbox?.push({ type: 'user', message: { role: 'user', content: GO_ON }, parent_tool_use_id: null });
+            continue;
+          }
+          const goneOn = this.goneOn;
+          this.goneOn = false;
+          this.tools = 0;
+          // The final text is the answer; text before a tool call was narration (the day log only).
+          if (worked && !replaced) {
+            if (this.pending) this.emit('text', outcome(this.pending).text || said.text);
+          } else this.narrate();
+          this.pending = '';
           this.stopped = false;
           this.authFailed = false;
           this.replaced = null;
@@ -270,7 +293,7 @@ export class Agent extends Provider {
           this.touch(this.context);
           this.context = null;
           this.setPhase('idle');
-          const ms = m.duration_ms ?? Date.now() - this.turnAt;
+          const ms = goneOn ? Date.now() - this.turnAt : m.duration_ms ?? Date.now() - this.turnAt;
           const total = m.total_cost_usd;
           const cost = Number.isFinite(total) && Number.isFinite(previousCost) && total >= previousCost
             ? total - previousCost : undefined;
@@ -288,6 +311,13 @@ export class Agent extends Provider {
     } catch (e) {
       if (q === this.q) this.ended(e, started, resuming);
     }
+  }
+
+  // Text that comes before a tool call (or in a turn that did not work) is narration: the daemon logs it, nobody reads it.
+  narrate() {
+    const said = this.pending && outcome(this.pending).text;
+    this.pending = '';
+    if (said) this.emit('narration', said);
   }
 
   // The claude process ended. A resume that fails before the session starts falls back to a new session once.

@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import net from 'node:net';
 import { redact } from '../redact.js';
 import { byId, isCompat } from './catalog.js';
-import { NOT_SIGNED_IN, Provider, STOPPED, outcome, promptFor, stepInput, validateText } from './common.js';
+import { GO_ON, NOT_SIGNED_IN, Provider, STOPPED, asksTooMuch, outcome, stepInput, validateText } from './common.js';
 
 export const MAX_ROUNDS = 40;
 export const NO_TOOLS = 'This model cannot use tools. Choose another model.';
@@ -272,7 +272,7 @@ export class Agent extends Provider {
     if (this.tools) return;
     const [{ toolDefinitions }, { z }] = await Promise.all([import('../tools.js'), import('zod')]);
     const defs = toolDefinitions({
-      agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings,
+      agentName: this.name, desk: this.desk, web: this.web, dataDir: this.stateDir, settings: this.settings, memory: this.memory,
       canRun: () => !!this.active && !this.active.controller.signal.aborted,
       onAction: (a) => {
         const turn = this.active;
@@ -377,6 +377,13 @@ export class Agent extends Provider {
           turn.answer = turn.clean(text);
           turn.complete = true;
           const said = outcome(turn.answer).text;
+          // A question that the agent can answer itself, after real work: narration. The loop answers it once.
+          if (turn.rounds > 0 && !turn.goneOn && asksTooMuch(said)) {
+            turn.goneOn = true;
+            this.emit('narration', said);
+            turn.history.push({ role: 'user', content: GO_ON });
+            continue;
+          }
           if (said) this.emit('text', said);
           return;
         }
@@ -384,7 +391,7 @@ export class Agent extends Provider {
         turn.rounds++;
         if (text) {
           const said = outcome(turn.clean(text)).text;
-          if (said) this.emit('text', said);
+          if (said) this.emit('narration', said);
         }
         await this.act(turn, answer, text);
       }
@@ -418,7 +425,7 @@ export class Agent extends Provider {
     const { signal } = turn.controller;
     const body = {
       model: this.model, stream: true, tools: this.tools.specs, tool_choice: 'auto',
-      messages: [{ role: 'system', content: promptFor(this.answerLength, this.desk) }, ...turn.history],
+      messages: [{ role: 'system', content: turn.system ??= this.prompt() }, ...turn.history],
     };
     // Mistral refuses unknown fields; the others give the usage only when asked.
     if (this.id !== 'mistral') body.stream_options = { include_usage: true };

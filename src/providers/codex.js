@@ -1,4 +1,4 @@
-import { Provider, STOPPED, browserOnly, outcome, promptFor, stepInput, validateText } from './common.js';
+import { GO_ON, Provider, STOPPED, asksTooMuch, browserOnly, outcome, stepInput, validateText } from './common.js';
 import { agentEnv, authEvents, loginStatus, subscriptionsEnabled } from './auth.js';
 
 export class Agent extends Provider {
@@ -36,7 +36,7 @@ export class Agent extends Provider {
   }
 
   async open(c) {
-    const { model, effort, answerLength, cwd } = this;
+    const { model, effort, cwd } = this, instructions = this.prompt();
     if (!subscriptionsEnabled() && (await loginStatus('codex')).method !== 'apiKey') {
       c.failure = 'Sign in with a ChatGPT API key.';
       throw new Error(c.failure);
@@ -46,7 +46,7 @@ export class Agent extends Provider {
       this.createClient ?? import('./app-server.js').then(({ AppServer }) => (o) => new AppServer(o))]);
     if (c !== this.connection) throw new Error(STOPPED);
     const bridge = await openBridge({
-      desk: this.desk, web: this.web, dataDir: this.stateDir, agentName: this.name, settings: this.settings,
+      desk: this.desk, web: this.web, dataDir: this.stateDir, agentName: this.name, settings: this.settings, memory: this.memory,
       canRun: () => c === this.connection && !!this.active && !this.active.controller.signal.aborted,
       onAction: (action) => {
         const turn = this.active;
@@ -67,7 +67,7 @@ export class Agent extends Provider {
       legacy: !!this.session && !this.saved?.dynamicTools,
       env: { ...agentEnv(process.env, this.desk.own), PILOT_MCP_PIPE: bridge.pipe },
       config: {
-        developer_instructions: promptFor(answerLength, this.desk),
+        developer_instructions: instructions,
         features: {
           shell_tool: false, unified_exec: false, hooks: false, multi_agent: false,
           apps: false, plugins: false, goals: false, skip_host_skill_discovery: true,
@@ -117,7 +117,7 @@ export class Agent extends Provider {
     if (this.active || !this.queue.length) return;
     const turn = {
       controller: new AbortController(), at: Date.now(), firstMs: null, answer: '',
-      calls: new Set(), actions: [], complete: false,
+      calls: new Set(), actions: [], complete: false, pending: '', tools: 0, goneOn: false,
     };
     this.active = turn;
     const { text, at } = this.queue.shift();
@@ -171,20 +171,28 @@ export class Agent extends Provider {
     try {
       const thread = await this.connect().catch((e) => { turn.failure = e.message; });
       if (!thread || signal.aborted) return;
-      const { events } = await thread.runStreamed(input, { signal });
-      for await (const event of events) {
-        if (signal.aborted) break;
-        // The id is saved when a turn of the thread succeeds (finish): a thread that never worked is not resumed.
-        if (event.type === 'thread.started') this.newThread = event.thread_id;
-        if (event.type === 'item.started' || event.type === 'item.completed') {
-          this.item(turn, event.item, event.type === 'item.completed');
+      for (let message = input; message;) {
+        const { events } = await thread.runStreamed(message, { signal });
+        for await (const event of events) {
+          if (signal.aborted) break;
+          // The id is saved when a turn of the thread succeeds (finish): a thread that never worked is not resumed.
+          if (event.type === 'thread.started') this.newThread = event.thread_id;
+          if (event.type === 'item.started' || event.type === 'item.completed') {
+            this.item(turn, event.item, event.type === 'item.completed');
+          }
+          if (event.type === 'turn.failed' || event.type === 'error') break;
+          if (event.type === 'turn.completed') {
+            turn.complete = true;
+            turn.usage = event.usage;
+            turn.context = event.context;
+            turn.cost = event.total_cost_usd;
+          }
         }
-        if (event.type === 'turn.failed' || event.type === 'error') break;
-        if (event.type === 'turn.completed') {
-          turn.complete = true;
-          turn.usage = event.usage;
-          turn.context = event.context;
-          turn.cost = event.total_cost_usd;
+        // A question that the agent can answer itself, after real work: narration. The loop answers it once.
+        message = !signal.aborted && turn.complete && !turn.goneOn && turn.tools > 0 && asksTooMuch(outcome(turn.answer).text) ? GO_ON : null;
+        if (message) {
+          turn.goneOn = true;
+          this.narrate(turn);
         }
       }
     } catch {
@@ -193,9 +201,19 @@ export class Agent extends Provider {
     } finally {
       if (this.active === turn) {
         if (!turn.complete || this.connection?.stale) this.disconnect(this.connection);
+        // The last text of a turn that worked is its answer; any other text is narration.
+        if (turn.complete && !turn.replaced && !signal.aborted && turn.pending) this.emit('text', outcome(turn.pending).text);
+        else this.narrate(turn);
         this.finish(turn);
       }
     }
+  }
+
+  // Text before a tool call is narration: the daemon logs it, nobody reads it.
+  narrate(turn) {
+    const said = turn.pending && outcome(turn.pending).text;
+    turn.pending = '';
+    if (said) this.emit('narration', said);
   }
 
   acting(turn) {
@@ -206,9 +224,9 @@ export class Agent extends Provider {
   item(turn, item, completed) {
     if (item.type === 'agent_message' && completed && item.text?.trim()) {
       const text = item.text.trim();
-      if (!item.phase || item.phase === 'final_answer') turn.answer = text;
-      const said = outcome(text).text;
-      if (said) this.emit('text', said);
+      this.narrate(turn);
+      if (!item.phase || item.phase === 'final_answer') { turn.answer = text; turn.pending = text; }
+      else if (outcome(text).text) this.emit('narration', outcome(text).text);
       return;
     }
     // Ignore reasoning and the SDK's outer exec event around MCP calls.
@@ -218,6 +236,8 @@ export class Agent extends Provider {
     const input = mcp ? item.arguments : item;
     if (!turn.calls.has(item.id)) {
       turn.calls.add(item.id);
+      this.narrate(turn);
+      turn.tools++;
       this.acting(turn);
       this.memory.use(item.id, tool, stepInput(tool, input));
       if (!mcp) this.emit('action', { tool, desktop: 'own', label: 'Working…' });

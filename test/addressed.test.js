@@ -79,5 +79,10 @@ test('turnEnd: complete requests, open fragments, Greek and English', () => {
 
 test('smallTalk: thanks and okay only', () => {
   for (const t of ['Thank you.', 'Thanks!', 'Ευχαριστώ.', 'Ευχαριστώ πολύ', 'οκ', 'OK', 'Εντάξει.', 'Okay, great', 'thank you very much']) assert.equal(smallTalk(t), true, t);
-  for (const t of ['Thank you, now open Gmail', 'Open the settings', 'ναι', 'όχι', 'Ευχαριστώ, κλείσε το παράθυρο', '', 'you', 'ok open it']) assert.equal(smallTalk(t), false, t);
+  for (const t of ['Thank you, now open Gmail', 'Open the settings', 'όχι', 'Ευχαριστώ, κλείσε το παράθυρο', '', 'you', 'ok open it']) assert.equal(smallTalk(t), false, t);
+});
+
+test('smallTalk: bye, yes and noise words are stray words; a stop word or a request is not', () => {
+  for (const t of ['Bye.', 'Bye bye', 'Goodbye!', 'Yes', 'yeah', 'Ναι', 'Ναι ναι', 'Hmm', 'um', 'Χαχα', 'Okay.', 'Ok, thanks', 'Αντίο']) assert.equal(smallTalk(t), true, t);
+  for (const t of ['Stop', 'Σταμάτα', 'Κλείσ\' το', 'Close it', 'Yes open Gmail', 'Ναι, άνοιξε το Gmail', 'No', 'Bye, then stop the music']) assert.equal(smallTalk(t), false, t);
 });
