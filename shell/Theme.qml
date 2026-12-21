@@ -23,14 +23,14 @@ Singleton {
       glass: "#f00f0f12", solid: "#0f0f12", border: "#14ffffff", hover: "#0fffffff", pressed: "#1affffff",
       field: "#0affffff", well: "#06ffffff", peekBg: "#08080a",
       text: "#ececef", dim: "#a5a5ae", faint: "#8a8a94",
-      accent: "#e07f5f", accentSoft: "#24e07f5f", accentLine: "#80e07f5f", onAccent: "#16161a",
+      accent: "#a78bfa", accentSoft: "#24a78bfa", accentLine: "#80a78bfa", onAccent: "#16161a",
       error: "#f07a7a", errorLine: "#80f07a7a", ok: "#7fc99a", focus: "#71717a"
     },
     light: {
       glass: "#f5fafafb", solid: "#fafafb", border: "#1f000000", hover: "#0f000000", pressed: "#1a000000",
       field: "#0a000000", well: "#06000000", peekBg: "#e4e4e8",
       text: "#1b1b1f", dim: "#52525b", faint: "#64646d",
-      accent: "#9c3f1e", accentSoft: "#1fa64522", accentLine: "#80a64522", onAccent: "#ffffff",
+      accent: "#6d28d9", accentSoft: "#1f6d28d9", accentLine: "#806d28d9", onAccent: "#ffffff",
       error: "#b82626", errorLine: "#80b82626", ok: "#26693f", focus: "#71717a"
     }
   })

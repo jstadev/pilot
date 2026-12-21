@@ -84,8 +84,8 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
     : b > r + 50 && b > g + 10 ? 'blue' : Math.abs(r - g) < 25 && Math.abs(g - b) < 40 && r > 60 ? 'slate' : 'other';
   const near = (rgb, name) => hue(rgb) === name;
   const core = () => pixel(CX, CY);
-  // The lit height of the middle bar: pixels of the state hue in its column.
-  const barHeight = (name) => region(CX, CY - 12, 1, 25).filter((px) => hue(px) === name).length;
+  // The lit height of the middle bar: bright pixels in its column (any state colour).
+  const barHeight = () => region(CX, CY - 12, 1, 25).filter((px) => Math.max(...px) > 110).length;
   const until = async (fn, what) => { for (let i = 0; i < 60; i++) { if (fn()) return; await sleep(100); } assert.fail(what + ` (core ${core()})`); };
 
   // Idle: the bars are slate, there is no text, the pill is shown.
@@ -95,11 +95,11 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
   assert.equal(status().pillShown, true);
   shot('orb-idle.png');
 
-  // Listening: blue, and the bars follow the mic level.
+  // Listening: purple, and the bars follow the mic level.
   emit(state({ listening: true, voice: 'ready' }));
   emit({ ev: 'level', rms: 0.2 });
-  const quiet = barHeight('slate');
-  await until(() => near(core(), 'blue'), 'listening bars blue');
+  const quiet = barHeight();
+  await until(() => near(core(), 'violet'), 'listening bars purple');
   await sleep(400);
   assert.equal(status().orb, 'listening');
   assert.equal(status().orbTip, 'Listening');
@@ -107,11 +107,11 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
   // A loud mic makes the middle bar taller than the idle bar.
   emit({ ev: 'level', rms: 0.45 });
   await sleep(300);
-  assert.ok(barHeight('blue') > quiet + 2, `the bars follow the voice: ${barHeight('blue')} > ${quiet}`);
+  assert.ok(barHeight() > quiet + 2, `the bars follow the voice: ${barHeight()} > ${quiet}`);
 
-  // Working: violet while the agent acts, a wave travels across the bars.
+  // Working: blue while the agent acts, a wave travels across the bars.
   emit(state({ agent: 'acting' }));
-  await until(() => near(core(), 'violet'), 'working bars violet');
+  await until(() => near(core(), 'blue'), 'working bars blue');
   assert.equal(status().orb, 'working');
   shot('orb-working.png');
 

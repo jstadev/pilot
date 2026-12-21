@@ -1,8 +1,8 @@
 import QtQuick
 
 // The Pilot pill: a round "liquid glass" button with a voice wave inside and no text. The bars show the state:
-// idle (low, calm, slate), listening (they follow the mic level, blue to cyan), working (a wave travels across them,
-// violet) and done (they rise once in green). With `glass: false` only the wave draws (28 x 28), for the panel header.
+// idle (low, calm, slate), listening (they follow the mic level, purple, the main colour), working (a wave travels
+// across them, blue) and done (they rise once in green). With `glass: false` only the wave draws (28 x 28), for the panel header.
 // The glass and the shadow are stacked translucent shapes, not a shader, so it draws the same on any renderer.
 Item {
   id: root
@@ -19,9 +19,9 @@ Item {
   readonly property real size: glass ? 40 : 28
   readonly property real lvl: Math.min(1, level * 2.4)
   // Bar colours, top and bottom of each bar.
-  readonly property color c1: orbState === "listening" ? "#38bdf8" : orbState === "working" ? "#c084fc"
+  readonly property color c1: orbState === "listening" ? "#c084fc" : orbState === "working" ? "#38bdf8"
     : orbState === "done" ? "#86efac" : "#94a3b8"
-  readonly property color c2: orbState === "listening" ? "#2563eb" : orbState === "working" ? "#7c3aed"
+  readonly property color c2: orbState === "listening" ? "#7c3aed" : orbState === "working" ? "#2563eb"
     : orbState === "done" ? "#22c55e" : "#64748b"
 
   implicitWidth: size
