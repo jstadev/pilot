@@ -1,7 +1,10 @@
 import QtQuick
+import Quickshell.Io
 import "SettingsEvent.js" as SettingsEvent
+import "Strings.js" as Strings
 
-// Settings panel content. The rows come from `schema` and `groups` of the
+// All settings: the content of the app window after the "..." capsule, with a Back arrow to the spotlight, a search
+// capsule on top, the groups as small grey headers and each setting as one glass row (SettingRow.qml). The rows come from `schema` and `groups` of the
 // `settings` event (src/settings.js), so a new setting shows here with no QML
 // change: a list of choices is a dropdown, a number range a stepper, a
 // boolean a switch, `keys.*` the shortcut recorder, other text a text field,
@@ -18,7 +21,11 @@ FocusScope {
   id: root
 
   required property var pilot
+  // The UI language code (Strings.js).
+  property string lang: "en"
   signal closeRequested()
+  signal backRequested()
+  function tr(key) { return Strings.tr(lang, key) }
 
   readonly property var values: pilot.settings
   // The catalog entry of the chosen provider, or null (no catalog in the event).
@@ -40,7 +47,7 @@ FocusScope {
   property real unfiltered: 0
   readonly property real rowsHeight: fields.implicitHeight
   onRowsHeightChanged: if (query.length === 0 && advanced) unfiltered = rowsHeight
-  implicitHeight: header.height + 10 + searchBox.height + 10 + (query.length > 0 ? Math.max(unfiltered, rowsHeight) : rowsHeight)
+  implicitHeight: header.height + 10 + searchBox.height + 10 + (query.length > 0 ? Math.max(unfiltered, rowsHeight) : rowsHeight) + 4
 
   function read(key) {
     if (!values) return null
@@ -65,6 +72,7 @@ FocusScope {
   }
   function voiceMatches(v) { return query.length === 0 ? advanced : (v.name + " " + v.meta + " voice").toLowerCase().indexOf(query) >= 0 }
   function recorder(name) { return recorders[name] || null }
+  function setQuery(text) { search.text = text }
   function stopRecording() {
     for (const name in recorders) recorders[name].cancel()
   }
@@ -133,31 +141,49 @@ FocusScope {
   Item {
     id: header
     anchors { left: parent.left; right: parent.right; top: parent.top }
-    height: 24
+    height: 32
 
-    Text {
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
-      text: "Settings"
-      color: Theme.text
-      font.family: Theme.font
-      font.pixelSize: 13
-      font.weight: Font.DemiBold
-    }
-
+    // Quit Pilot: stops the widget, the daemon and the agent's desktop. The Talk or Dictate key starts them again.
     IconButton {
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
       glyph: "close"
-      onClicked: root.closeRequested()
+      label: "Quit Pilot"
+      onClicked: quitProc.running = true
+    }
+    Process {
+      id: quitProc
+      command: ["systemctl", "--user", "--no-block", "stop", "pilot-shell.service", "pilot.service", "pilot-desk.service"]
+    }
+
+    IconButton {
+      id: backBtn
+      anchors.left: parent.left
+      anchors.verticalCenter: parent.verticalCenter
+      size: 30
+      filled: true
+      glyph: "back"
+      label: root.tr("panel.back")
+      onClicked: root.backRequested()
+    }
+    Text {
+      anchors.left: backBtn.right
+      anchors.leftMargin: 10
+      anchors.verticalCenter: parent.verticalCenter
+      text: root.tr("settings.title")
+      textFormat: Text.PlainText
+      color: Theme.text
+      font.family: Theme.font
+      font.pixelSize: 14
+      font.weight: Font.DemiBold
     }
   }
 
   Rectangle {
     id: searchBox
     anchors { left: parent.left; right: parent.right; top: header.bottom; topMargin: 10 }
-    height: 30
-    radius: 8
+    height: 36
+    radius: 18
     visible: root.values !== null
     color: Theme.field
     border.color: search.activeFocus ? Theme.focus : Theme.border
@@ -165,7 +191,7 @@ FocusScope {
 
     TextInput {
       id: search
-      anchors { left: parent.left; leftMargin: 10; right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+      anchors { left: parent.left; leftMargin: 16; right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
       clip: true
       focus: true
       activeFocusOnTab: true
@@ -175,14 +201,15 @@ FocusScope {
       selectedTextColor: "#ffffff"
       font.family: Theme.font
       font.pixelSize: 12
-      Accessible.name: "Search settings"
+      Accessible.name: root.tr("settings.search")
       onTextChanged: flick.contentY = 0
 
       Text {
         anchors.fill: parent
         verticalAlignment: Text.AlignVCenter
         visible: search.text.length === 0
-        text: "Search settings"
+        text: root.tr("settings.search")
+        textFormat: Text.PlainText
         color: Theme.faint
         font: search.font
       }
@@ -194,7 +221,7 @@ FocusScope {
     anchors.topMargin: 20
     anchors.horizontalCenter: parent.horizontalCenter
     visible: root.values === null
-    text: root.pilot.connected ? "Loading the settings." : "Pilot is not running."
+    text: root.pilot.connected ? root.tr("settings.loading") : root.tr("settings.off")
     textFormat: Text.PlainText
     color: Theme.faint
     font.family: Theme.font
@@ -206,7 +233,8 @@ FocusScope {
     anchors.topMargin: 20
     anchors.horizontalCenter: parent.horizontalCenter
     visible: root.values !== null && fields.implicitHeight === 0
-    text: "No setting matches your search."
+    text: root.tr("settings.noMatch")
+    textFormat: Text.PlainText
     color: Theme.faint
     font.family: Theme.font
     font.pixelSize: 13
@@ -245,19 +273,21 @@ FocusScope {
             return n
           }
           width: fields.width
-          spacing: 10
+          spacing: 6
           visible: shown > 0 || voicesShown > 0
-          bottomPadding: 18
+          bottomPadding: 14
 
           Text {
+            leftPadding: 6
+            topPadding: 4
             text: group.modelData
             textFormat: Text.PlainText
-            color: Theme.dim
+            color: Theme.faint
             font.family: Theme.font
             font.pixelSize: 11
             font.weight: Font.DemiBold
             font.capitalization: Font.AllUppercase
-            font.letterSpacing: 0.6
+            font.letterSpacing: 0.8
           }
 
           Repeater {
@@ -296,7 +326,9 @@ FocusScope {
           Text {
             visible: group.voicesShown > 0
             text: "Voices"
-            color: Theme.dim
+            textFormat: Text.PlainText
+            color: Theme.faint
+            leftPadding: 6
             topPadding: 4
             font.family: Theme.font
             font.pixelSize: 12
@@ -319,7 +351,7 @@ FocusScope {
 
       PanelButton {
         visible: root.query.length === 0
-        text: root.advanced ? "Fewer settings" : "Advanced settings"
+        text: root.tr(root.advanced ? "settings.fewer" : "settings.advanced")
         onClicked: root.advanced = !root.advanced
       }
     }

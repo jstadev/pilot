@@ -21,7 +21,7 @@ test('every key takes its allowed values and refuses the rest', () => {
     sttModel: ['auto', 'small', 'medium', 'turbo'], theme: ['system', 'dark', 'light'], instantCommands: [true, false],
     memory: [true, false], historyDays: [0, 1, 30, 365], uiLanguage: ['auto', 'en', 'el', 'ar', 'zh', 'pt'],
     cloudUrl: ['', 'https://cloud.example.com', 'http://127.0.0.1:8080'], cloudToken: ['', 'pc_' + 'aB3_-'.repeat(8) + 'xyz'],
-    dictationStyle: ['clean', 'verbatim', 'polish'], addressCheck: [true, false], autoUpdate: [true, false],
+    dictationStyle: ['clean', 'verbatim', 'polish'], addressCheck: [true, false], autoUpdate: [true, false], typingEffect: [true, false],
     micDevice: ['default', 'alsa_input.pci-0000_00_1f.3.analog-stereo', 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2'],
   };
   const bad = {
@@ -36,7 +36,7 @@ test('every key takes its allowed values and refuses the rest', () => {
     uiLanguage: ['xx', 'EN', 'pt-BR', '', '__proto__', 5, null],
     cloudUrl: ['http://cloud.example.com', 'ftp://x.com', 'not a url', 'https://' + 'x'.repeat(200) + '.com', null],
     cloudToken: ['pc_short', 'pc_' + 'a'.repeat(44), 'xx_' + 'a'.repeat(43), 'pc_' + 'a'.repeat(42) + ' ', null, 5],
-    dictationStyle: ['Clean', 'raw', '', true, null], addressCheck: ['true', 1, null], autoUpdate: ['true', 1, 0, null],
+    dictationStyle: ['Clean', 'raw', '', true, null], addressCheck: ['true', 1, null], autoUpdate: ['true', 1, 0, null], typingEffect: ['true', 0, null],
     micDevice: ['', '-x', '--target=evil', 'a b', 'a;rm', 'x'.repeat(201), 1, null, true],
   };
   assert.deepEqual(Object.keys(good).sort(), Object.keys(TYPES).sort());

@@ -9,7 +9,7 @@ Rectangle {
 
   height: 30
   width: label.implicitWidth + 22
-  radius: 8
+  radius: height / 2
   opacity: enabled ? 1 : 0.45
   color: active ? Theme.accentSoft
     : (area.pressed ? Theme.pressed : (area.containsMouse ? Theme.hover : Theme.field))

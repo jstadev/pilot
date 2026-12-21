@@ -37,7 +37,7 @@ Item {
   Rectangle {
     anchors { left: parent.left; right: remove.visible ? remove.left : parent.right; rightMargin: remove.visible ? 6 : 0 }
     height: 28
-    radius: 8
+    radius: 14
     color: Theme.field
     border.color: input.activeFocus ? Theme.focus : Theme.border
     border.width: input.activeFocus ? 2 : 1

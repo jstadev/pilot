@@ -33,7 +33,8 @@ test('shell pill: the Orb shows the state, a click opens the panel, the tooltip 
   for (let i = 0; i < 100 && !display; i++) { display = fs.readdirSync(xdg).find((f) => /^wayland-\d+$/.test(f)) ?? null; if (!display) await sleep(100); }
   assert.ok(display, 'sway made a wayland socket');
   const wl = { ...env, WAYLAND_DISPLAY: display, LC_ALL: 'C.UTF-8', QT_QPA_PLATFORM: 'wayland', PILOT_RUNTIME: run, PILOT_NAMESPACE: 'pilot-dev-orb', QT_LOGGING_RULES: 'quickshell.io.socket.warning=false' };
-  let values = { ...settingsStore.defaults() };
+  // No answer popups here: the popup now stands above the pill, where this test reads the tooltip.
+  let values = { ...settingsStore.defaults(), popups: false };
   const clients = new Set();
   const emit = (ev) => { for (const c of clients) c.write(JSON.stringify(ev) + '\n'); };
   const state = (over = {}) => ({ ev: 'state', listening: false, mode: 'agent', voice: 'off', agent: 'idle', session: null, model: 'm', peek: false, own: 'up', stt: 'ok', ...over });

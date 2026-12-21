@@ -3,13 +3,14 @@ import Quickshell
 import Quickshell.Wayland
 import Quickshell.Io
 
-// Popups near the top centre of the user's screen. Only the answer of a request
-// shows: the summary of a `done` with ok true. No action, no text of the agent
-// during a turn, no failure (the feed and `pilot tail` have those). The answer
-// stays popupSeconds from the moment it shows, plus 1 s per 15 words. At most 2
-// show, the newest on top. The input mask is empty, so clicks go through. An
-// answer is cut to the answerLength setting; the text uses the lineHeight
-// setting, and popupScale sizes the text and the box.
+// The answer popup: a rounded liquid-glass card (radius 22) above the pill, with the Orb in the done colour as a dot on
+// the left, the answer at the popupScale size, no title and no button but a small Copy while the pointer is on it. It
+// fades in and rises 8 px, and fades out. The text types in word by word (28 ms a word, 1.2 s at most, a soft caret at
+// the end; TypeText.qml); with the typingEffect setting off, or less motion on the system, it shows at once. Only the
+// answer of a request shows: the summary of a `done` with ok true. No action, no text of the agent during a turn, no
+// failure (the feed and `pilot tail` have those). The answer stays popupSeconds from the end of typing, plus 1 s per 15
+// words. At most 2 show, the newest nearest the pill. A drag moves them. An answer is cut to the answerLength setting; the
+// text uses the lineHeight setting, and popupScale sizes the text and the box.
 PanelWindow {
   id: win
 
@@ -19,16 +20,23 @@ PanelWindow {
   readonly property int cardW: Math.round(520 * textScale)
   property int nextId: 1
 
+  // The typing effect: the setting, and not while the system asks for less motion.
+  readonly property bool typingOn: !Motion.reduced && (pilot.settings && pilot.settings.typingEffect != null ? pilot.settings.typingEffect : true)
+  readonly property int pillClear: 76
+  // While the panel of the app window is open, its result card shows the answer: no popup on top of it.
+  property bool panelOpen: false
+
   visible: items.count > 0 || fadeTail.running
-  // Drag a card to move the popups; the spot is saved in ~/.local/state/pilot/popup-pos.json.
+  // Drag a card to move the popups; the spot is saved in ~/.local/state/pilot/popup-pos.json. Without a saved spot the
+  // cards stand above the pill at the bottom centre of the screen.
   property real posX: screen ? (screen.width - implicitWidth) / 2 : 692
-  property real posY: 10
+  property real posY: (screen ? screen.height : 1080) - implicitHeight - pillClear
   anchors.top: true
   anchors.left: true
   margins.top: Math.round(posY)
   margins.left: Math.round(Math.max(0, Math.min(posX, (screen ? screen.width : 1920) - implicitWidth)))
-  implicitWidth: cardW + 16
-  implicitHeight: Math.round(360 * textScale)
+  implicitWidth: cardW + 24
+  implicitHeight: Math.round(300 * textScale)
   color: "transparent"
   exclusionMode: ExclusionMode.Normal
   WlrLayershell.layer: WlrLayer.Overlay
@@ -45,9 +53,10 @@ PanelWindow {
 
   ListModel { id: items }
 
+  // The time starts at the end of typing (the card sets `until` then); the first value is the longest typing plus the time.
   function push(text, ms) {
-    if (!pilot.popupsOn) return
-    items.insert(0, { uid: nextId++, text: text, until: Date.now() + ms })
+    if (!pilot.popupsOn || panelOpen) return
+    items.insert(0, { uid: nextId++, text: text, until: Date.now() + 1400 + ms, ms: ms })
     while (items.count > maxShown) items.remove(items.count - 1)
     expiry.start()
   }
@@ -75,13 +84,26 @@ PanelWindow {
     function onPopupsOnChanged() { if (!win.pilot.popupsOn) items.clear() }
   }
 
-  // Test hook: `quickshell -p DIR ipc call popups shown` -> the texts on screen as a JSON list, newest first.
+  Process { id: copyProc }
+  // The text goes in as an argument of the shell, never inside the command text.
+  function copyText(text) {
+    copyProc.running = false
+    copyProc.command = ["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", text]
+    copyProc.running = true
+  }
+
+  // Test hooks: `quickshell -p DIR ipc call popups shown` -> the texts on screen as a JSON list, newest first;
+  // `partial` -> the text that the newest card has typed so far.
   IpcHandler {
     target: "popups"
     function shown(): string {
       const out = []
       for (let i = 0; i < items.count; i++) out.push(items.get(i).text)
       return JSON.stringify(out)
+    }
+    function partial(): string {
+      const card = list.itemAtIndex(0)
+      return JSON.stringify(card ? card.typed : null)
     }
   }
 
@@ -113,55 +135,126 @@ PanelWindow {
     spacing: 8
     interactive: false
     model: items
+    // The newest card stands nearest the pill.
+    verticalLayoutDirection: ListView.BottomToTop
 
     add: Transition {
-      ParallelAnimation {
-        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150 }
-        NumberAnimation { property: "y"; from: -24; duration: 150; easing.type: Easing.OutCubic }
-      }
+      NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.reduced ? 0 : 220 }
     }
     remove: Transition {
-      NumberAnimation { property: "opacity"; to: 0; duration: 250 }
+      NumberAnimation { property: "opacity"; to: 0; duration: Motion.reduced ? 0 : 250 }
     }
     displaced: Transition {
-      NumberAnimation { property: "y"; duration: 150; easing.type: Easing.OutCubic }
-    }
-    move: Transition {
-      NumberAnimation { property: "y"; duration: 150; easing.type: Easing.OutCubic }
+      NumberAnimation { property: "y"; duration: Motion.reduced ? 0 : 150; easing.type: Easing.OutCubic }
     }
 
-    delegate: Rectangle {
+    delegate: Item {
       id: pop
+      required property int index
       required property string text
+      required property real ms
 
-      readonly property real padX: Math.round(15 * win.textScale)
-      readonly property real padY: Math.round(10 * win.textScale)
+      readonly property real s: win.textScale
+      readonly property real padX: Math.round(16 * s)
+      readonly property real padY: Math.round(12 * s)
+      readonly property real dot: 22
+      readonly property real gap: 10
+      readonly property string typed: body.shown
+      readonly property real natural: probe.advanceWidth
       anchors.horizontalCenter: parent ? parent.horizontalCenter : undefined
-      width: Math.min(win.cardW, body.implicitWidth + 2 * padX)
-      // The same padding above and below: Qt puts the extra space of a line height under each line, the last too.
-      readonly property real leading: body.lineCount > 0 ? body.implicitHeight / body.lineCount * (1 - 1 / body.lineHeight) : 0
-      height: Math.max(Math.round(36 * win.textScale), body.implicitHeight - leading + 2 * padY)
-      radius: Theme.radius
-      color: Theme.glass
-      border.width: 1
-      border.color: Theme.accentLine
+      width: Math.min(win.cardW, natural + 2 * padX + dot + gap + 6)
+      height: Math.max(Math.round(40 * s), body.implicitHeight + 2 * padY)
 
-
-      Text {
-        id: body
-        x: pop.padX
-        y: pop.padY
-        width: Math.min(implicitWidth, win.cardW - x - pop.padX)
+      TextMetrics {
+        id: probe
         text: pop.text
-        textFormat: Text.PlainText
-        wrapMode: Text.WordWrap
-        maximumLineCount: 6
-        elide: Text.ElideRight
-        color: Theme.text
         font.family: Theme.font
-        font.pixelSize: Math.round(13 * win.textScale)
-        lineHeight: win.pilot.lineHeight
+        font.pixelSize: Math.round(13 * pop.s)
       }
+
+      // The card rises 8 px while it fades in (the fade is the add transition of the list).
+      Item {
+        id: lift
+        anchors.fill: parent
+        transform: Translate { id: rise; y: 8 }
+        Component.onCompleted: if (Motion.reduced) rise.y = 0; else riseIn.start()
+        NumberAnimation { id: riseIn; target: rise; property: "y"; from: 8; to: 0; duration: 220; easing.type: Easing.OutCubic }
+
+        Glass {
+          id: glassCard
+          anchors.fill: parent
+          radius: 22
+        }
+
+        // The Orb in the done colour as a small dot: a core with a soft halo of two translucent rings.
+        Item {
+          id: doneDot
+          width: 22
+          height: 22
+          anchors.left: parent.left
+          anchors.leftMargin: pop.padX - 4
+          anchors.verticalCenter: parent.verticalCenter
+          readonly property color tint: "#4ade80"
+          Repeater {
+            model: 2
+            Rectangle {
+              required property int index
+              anchors.centerIn: parent
+              width: 12 + (index + 1) * 5
+              height: width
+              radius: width / 2
+              color: doneDot.tint
+              opacity: 0.12
+            }
+          }
+          Rectangle {
+            anchors.centerIn: parent
+            width: 11
+            height: 11
+            radius: 5.5
+            color: doneDot.tint
+            Rectangle {
+              x: 2
+              y: 1.5
+              width: 3.6
+              height: 3.6
+              radius: 1.8
+              color: "#ffffff"
+              opacity: 0.6
+            }
+          }
+        }
+
+        TypeText {
+          id: body
+          x: pop.padX + pop.dot + pop.gap - 4
+          y: pop.padY
+          width: pop.width - x - pop.padX
+          full: pop.text
+          effect: win.typingOn
+          pixelSize: Math.round(13 * pop.s)
+          lineHeight: win.pilot.lineHeight
+          maximumLineCount: 6
+          // The time of the popup counts from the end of typing.
+          onFinished: items.setProperty(pop.index, "until", Date.now() + pop.ms)
+        }
+
+        // A small Copy while the pointer is on the card.
+        IconButton {
+          id: copyBtn
+          z: 5
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 6
+          size: 22
+          glyph: "copy"
+          label: "Copy"
+          opacity: hover.hovered ? 0.9 : 0
+          visible: opacity > 0.01
+          Behavior on opacity { NumberAnimation { duration: 120 } }
+          onClicked: win.copyText(pop.text)
+        }
+        HoverHandler { id: hover }
 
       // Drag: layer-surface pointer coordinates go stale while the window moves,
       // so the position comes from Hyprland's global cursor (same as the pill).
@@ -205,7 +298,8 @@ PanelWindow {
             else { popDrag.waiting = false; if (popDrag.again) popDrag.ask() }
           }
         }
-        onDoubleClicked: { win.posX = (win.screen ? win.screen.width : 1920) / 2 - win.implicitWidth / 2; win.posY = 10; win.savePos() }
+        onDoubleClicked: { win.posX = (win.screen ? win.screen.width : 1920) / 2 - win.implicitWidth / 2; win.posY = (win.screen ? win.screen.height : 1080) - win.implicitHeight - win.pillClear; win.savePos() }
+      }
       }
     }
   }

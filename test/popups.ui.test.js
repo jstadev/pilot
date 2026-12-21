@@ -63,7 +63,12 @@ test('popups window: only the answer shows, popupScale sizes the text live', { s
   const answer = 'Έκλεισα τη σελίδα σύνδεσης.';
   await main.emit({ ev: 'done', ok: true, summary: answer, ms: 10 });
   assert.equal(await main.page.locator('.pop').count(), 1);
+  // It types in word by word: the first word shows at once, the whole text within 1.2 s.
+  assert.ok(answer.startsWith(await main.page.locator('.pop').innerText()));
+  await main.page.waitForFunction((a) => document.querySelector('.pop').innerText === a, answer, { timeout: 2500 });
   assert.equal(await main.page.locator('.pop').innerText(), answer);
+  assert.equal(await main.page.locator('.pop .dot').count(), 1, 'the Orb dot, no title and no button');
+  assert.equal(await main.page.locator('.pop button').count(), 0);
   assert.deepEqual(await main.shows(), [true]);
   assert.equal(await main.page.locator('.pop').evaluate((e) => getComputedStyle(e).fontSize), '19.5px');
   if (shots) await main.page.screenshot({ path: path.join(shots, 'popup-electron-1.5.png') });

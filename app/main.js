@@ -42,12 +42,13 @@ delete process.env.ANTHROPIC_API_KEY;
 protocol.registerSchemesAsPrivileged([{ scheme: 'pilot-peek', privileges: { standard: true, secure: true } }]);
 
 const LOG_KEEP = 30;
+const RESULTS_KEEP = 4;
 const MOVE_MS = 250; // a window position is saved this long after the last move event
 const SIGN_IN_CHECK_MS = 5000; // the longest wait for the sign-in status after an agent failure
 const data = app.getPath('userData');
 const stateDir = path.join(data, 'state');
 const prefs = openPrefs(path.join(data, 'app.json'));
-const last = { state: null, settings: null, log: [], peek: null };
+const last = { state: null, settings: null, log: [], peek: null, results: [], ask: '' };
 const windows = new Map(); // view -> BrowserWindow
 let daemon = null, bridge = null, tray = null, paused = false, boundKeys = '', speech = null, providers = null, updates = null;
 let signInAsked = false; // the sign-in window opens once until the user closes it, not once per event
@@ -80,7 +81,7 @@ nativeTheme.on('updated', () => { for (const [view, w] of windows) if (!VIEWS[vi
 const glass = { frame: false, transparent: true, backgroundColor: '#00000000', resizable: false, skipTaskbar: true, alwaysOnTop: true, hasShadow: false };
 const VIEWS = {
   pill: { ...glass, width: 64, height: 40 }, // the 52 x 28 capsule and room for its shadow
-  panel: { ...glass, width: 440, height: 420 },
+  panel: { ...glass, width: 460, height: 420 }, // grows up from the pill; the page asks for its height (CALLS.resize)
   settings: { frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, width: 460, height: 620 },
   popups: { ...glass, ...popupSize(1), focusable: false, clickThrough: true },
   cursor: { ...glass, focusable: false, clickThrough: true, fullscreen: true },
@@ -89,17 +90,37 @@ const VIEWS = {
   history: { frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, width: 520, height: 620 },
 };
 
-// The popups window is centred at the top of the screen; its box follows the popupScale setting (SPEC.md).
+// The popups window stands above the pill (centred on it; at the bottom centre of the screen while there is no pill). Its box
+// follows the popupScale setting (SPEC.md). The cards stack up from the bottom of the window, the newest nearest the pill.
 const popupScale = () => last.settings?.values.popupScale ?? settingsStore.defaults().popupScale;
-function popupBounds(width) {
-  const area = screen.getPrimaryDisplay().workArea;
-  return { x: Math.round(area.x + (area.width - width) / 2), y: area.y + 10 };
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function popupBounds(width, height) {
+  const area = screen.getPrimaryDisplay().workArea, pill = windows.get('pill');
+  const b = pill && !pill.isDestroyed() ? pill.getBounds() : null;
+  const cx = b ? b.x + b.width / 2 : area.x + area.width / 2, bottom = b ? b.y : area.y + area.height - 14;
+  return { x: clamp(Math.round(cx - width / 2), area.x, area.x + area.width - width), y: clamp(Math.round(bottom - height), area.y, area.y + area.height - height) };
 }
 function fitPopups() {
   const win = windows.get('popups');
   if (!win || win.isDestroyed()) return;
   const size = popupSize(popupScale());
-  win.setBounds({ ...size, ...popupBounds(size.width) });
+  win.setBounds({ ...size, ...popupBounds(size.width, size.height) });
+}
+// The panel: its bottom edge stands on the pill, so it grows up from it; `height` is what its page asked for.
+function panelBounds(height) {
+  const area = screen.getPrimaryDisplay().workArea, pill = windows.get('pill'), width = VIEWS.panel.width;
+  const b = pill && !pill.isDestroyed() ? pill.getBounds() : null;
+  const cx = b ? b.x + b.width / 2 : area.x + area.width / 2, bottom = b ? b.y + 6 : area.y + area.height - 14;
+  const h = clamp(height, 160, area.height);
+  return { width, height: h, x: clamp(Math.round(cx - width / 2), area.x, area.x + area.width - width), y: clamp(Math.round(bottom - h), area.y, area.y + area.height - h) };
+}
+function sizePanel(height) {
+  const win = windows.get('panel');
+  if (!win || win.isDestroyed()) return;
+  // A window that cannot be resized by the user still takes the bounds that the program sets.
+  win.setResizable(true);
+  win.setBounds(panelBounds(height));
+  win.setResizable(false);
 }
 
 // The agent cursor has one overlay window per display: "cursor" on the primary display, "cursor-<display id>" on the others.
@@ -138,7 +159,8 @@ function place(view, opts) {
   const area = screen.getPrimaryDisplay().workArea, saved = prefs.get('pos.' + view);
   if (isCursor(view)) return cursorDisplay(view).bounds;
   if (saved) return { x: saved.x, y: saved.y };
-  if (view === 'popups') return popupBounds(opts.width);
+  if (view === 'popups') return popupBounds(opts.width, opts.height);
+  if (view === 'panel') return panelBounds(opts.height);
   const y = view === 'pill' ? area.y + area.height - opts.height - 14 : Math.round(area.y + (area.height - opts.height) / 2);
   return { x: Math.round(area.x + (area.width - opts.width) / 2), y };
 }
@@ -146,7 +168,7 @@ function place(view, opts) {
 function open(view, { show = true } = {}) {
   let win = windows.get(view);
   if (win && !win.isDestroyed()) {
-    if (show) { win.show(); win.focus(); }
+    if (show) { if (view === 'panel') win.setBounds(panelBounds(win.getBounds().height)); win.show(); win.focus(); }
     return win;
   }
   const { clickThrough, fullscreen, ...opts } = VIEWS[isCursor(view) ? 'cursor' : view];
@@ -161,7 +183,11 @@ function open(view, { show = true } = {}) {
     },
   });
   windows.set(view, win);
-  if (view === 'panel') win.on('show', () => bridge?.send({ cmd: 'warm' }));
+  if (view === 'panel') {
+    win.on('show', () => bridge?.send({ cmd: 'warm' }));
+    // A click outside, or another window taking the focus, closes the panel back to the pill.
+    if (process.env.PILOT_PANEL_STAY !== '1') win.on('blur', () => setTimeout(() => { if (!win.isDestroyed() && win.isVisible() && !win.isFocused()) win.hide(); }, 120));
+  }
   if (clickThrough) win.setIgnoreMouseEvents(true);
   if (opts.alwaysOnTop) win.setAlwaysOnTop(true, isCursor(view) || view === 'popups' ? 'screen-saver' : 'floating');
   // Electron emits 'moved' (the end of a drag) only on macOS and Windows. On Linux 'move' comes many times during a
@@ -235,7 +261,12 @@ function dispatch(ev) {
     if (uiLanguage(ev.values.uiLanguage)) trayMenu();
     bindKeys(ev.values.keys); pillShown();
   }
-  else if (ev.ev === 'log') { last.log.push(ev); if (last.log.length > LOG_KEEP) last.log.shift(); }
+  else if (ev.ev === 'log') {
+    last.log.push(ev); if (last.log.length > LOG_KEEP) last.log.shift();
+    if (ev.kind === 'you' || ev.kind === 'typed') last.ask = ev.text;
+  }
+  // The results of the panel: the answers of requests, each with the words of the user before it (Run again).
+  else if (ev.ev === 'done' && ev.ok === true && ev.summary) { last.results.push({ text: ev.summary, ask: last.ask }); if (last.results.length > RESULTS_KEEP) last.results.shift(); }
   else if (ev.ev === 'peek') last.peek = ev.path;
   // The core removed the cleared feed lines from its own list first: the cached copy follows it (the panel asks for it).
   else if (ev.ev === 'history_cleared' && daemon) last.log = daemon.log.slice(-LOG_KEEP);
@@ -358,7 +389,7 @@ const CALLS = {
   hello: async (view) => { if (view === 'pill') { bench('pill'); pillUp?.(); } else await ready;
     const replay = waiting.get(view) ?? [];
     waiting.delete(view);
-    return { view, replay, state: last.state, settings: last.settings, log: last.log, push: true,
+    return { view, replay, state: last.state, settings: last.settings, log: last.log, results: last.results, push: true,
     i18n: { setting: ui.setting, lang: ui.lang, dir: ui.dir, strings: ui.strings },
     signIn: !!providers, loginMethods: providers?.loginMethods() ?? [], speech: !!speech, platform: process.platform }; },
   open: (view, name) => (['panel', 'settings', 'peek', 'firstrun', 'history'].includes(name) ? (open(name), true) : false),
@@ -369,9 +400,12 @@ const CALLS = {
   quit: (view) => (view === 'panel' ? (app.quit(), true) : { error: 'Unknown call.' }),
   show: (view, on) => {
     const win = windows.get(view);
+    if (win && view === 'popups' && on) fitPopups();
     if (win && (view === 'popups' || isCursor(view))) on ? win.showInactive() : win.hide();
     return true;
   },
+  // The panel page asks for the height of its card; the window keeps its bottom edge on the pill.
+  resize: (view, height) => (view === 'panel' && Number.isFinite(height) && height >= 100 && height <= 4000 ? (sizePanel(Math.round(height)), true) : { error: 'Unknown call.' }),
   loginStatus: (view, provider) => {
     if (!PROVIDERS.includes(provider)) return { error: 'Unknown provider.' };
     return providers ? providers.loginStatus(provider) : notYet('Sign in');
@@ -475,7 +509,7 @@ const CALLS = {
       : systemPreferences.getMediaAccessStatus(id);
     return { id, granted: state === 'granted', ask: state === 'not-determined' };
   }),
-  // The feed lines that the panel shows (after a history clear).
+  // The feed lines (after a history clear).
   feed: () => last.log,
   // The microphones of the renderer (navigator.mediaDevices) for the micDevice choices; src/audio.js checks each entry.
   mics: async (view, list) => {

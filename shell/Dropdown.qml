@@ -72,7 +72,7 @@ Item {
     id: button
     width: parent.width
     height: 28
-    radius: 8
+    radius: 14
     color: area.pressed ? Theme.pressed : (area.containsMouse ? Theme.hover : Theme.field)
     border.color: root.activeFocus ? Theme.focus : Theme.border
     border.width: root.activeFocus ? 2 : 1
@@ -121,7 +121,7 @@ Item {
     width: parent.width
     height: Math.min(view.contentHeight, 7 * root.rowH) + 6
     visible: root.open
-    radius: 8
+    radius: 14
     color: Theme.solid
     border.color: Theme.border
     border.width: 1
@@ -162,7 +162,7 @@ Item {
           y: entry.head ? 20 : 0
           width: parent.width
           height: root.rowH
-          radius: 6
+          radius: 10
           color: index === root.at ? Theme.hover : "transparent"
           // The chosen value has a neutral ring; the row under the keys or the pointer has the hover fill.
           border.color: index === root.current ? Theme.focus : "transparent"

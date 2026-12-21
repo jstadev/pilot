@@ -49,7 +49,7 @@ navigator.mediaDevices.enumerateDevices = async () => [
   { kind: 'audiooutput', deviceId: '${'b'.repeat(64)}', label: 'Speakers' }];
 navigator.mediaDevices.getUserMedia = async (c) => { window.asked = c; throw new Error('no device in the test'); };`;
 
-test('app wiring: Check setup, History, voice rows, Export, panel feed after a history clear, mic choice', { skip: !exe && 'no Chromium in ~/.cache/ms-playwright' }, async (t) => {
+test('app wiring: Check setup, History, voice rows, Export, panel settings, mic choice', { skip: !exe && 'no Chromium in ~/.cache/ms-playwright' }, async (t) => {
   const server = http.createServer((req, res) => {
     const file = path.join(UI, path.normalize(new URL(req.url, 'http://x').pathname));
     if (!file.startsWith(UI + path.sep) || !fs.existsSync(file)) { res.writeHead(404).end(); return; }
@@ -140,23 +140,18 @@ test('app wiring: Check setup, History, voice rows, Export, panel feed after a h
   assert.deepEqual(sErr, []);
 
   // ---- Panel ----
-  const { page: p, errors: pErr } = await open('panel', { width: 440, height: 420 });
-  await p.waitForSelector('.feed .item');
-  assert.deepEqual(await p.locator('.feed .item').allInnerTexts(), ['open the mail', 'Done.']);
-  await p.getByRole('button', { name: 'History' }).click();
+  // The spotlight has no feed any more (test/panel.ui.test.js); All settings in the panel has History and Quit Pilot.
+  const { page: p, errors: pErr } = await open('panel', { width: 460, height: 560 });
+  await p.waitForSelector('.msgcap input');
+  assert.equal(await p.locator('.feed').count(), 0, 'the old feed of actions is gone');
+  await p.getByRole('button', { name: 'All settings' }).click();
+  await p.waitForSelector('.pane .row[data-key="theme"]');
+  await p.locator('.pane .tools').getByRole('button', { name: 'History' }).click();
   assert.deepEqual(await calls(p, 'open'), [['open', 'history']]);
   // Quit Pilot: the app call that quits the whole app (main.js CALLS.quit, as Quit in the tray menu).
   await p.getByRole('button', { name: 'Quit Pilot' }).click();
   assert.deepEqual(await calls(p, 'quit'), [['quit']]);
-  await p.evaluate(() => window.emit({ ev: 'history_cleared', scope: 'turn', id: '2026-12-16:1', removed: 1 }));
-  await p.waitForFunction(() => document.querySelectorAll('.feed .item').length === 1);
-  assert.deepEqual(await p.locator('.feed .item').allInnerTexts(), ['Done.']);
   await shoot(p, 'panel');
-  // Everything cleared: the empty text comes back.
-  await p.evaluate(() => { window.calls.length = 0; });
-  await p.evaluate(() => { window.pilot.call = async (n) => { window.calls.push([n]); return n === 'feed' ? [] : true; }; window.emit({ ev: 'history_cleared', scope: 'all', removed: 3 }); });
-  await p.waitForSelector('.feed .empty');
-  assert.equal(await p.locator('.feed .item').count(), 0);
   assert.deepEqual(pErr, []);
 
   // ---- Pill ----

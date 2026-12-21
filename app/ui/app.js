@@ -1,6 +1,6 @@
 // The Pilot UI. One page; ?view= picks the window: pill, panel, settings, popups, cursor, peek, firstrun. It reads the
 // core's events (SPEC.md) and sends control commands through window.pilot (preload.cjs). Text goes in by textContent.
-import { MODEL_ID, PROVIDER_GROUPS, answerMs, basic, hotkeyFrom, keyLabel, providerError, providerGroup, providerName } from './lib.js';
+import { MODEL_ID, PROVIDER_GROUPS, answerMs, basic, hotkeyFrom, keyLabel, nextLang, providerError, providerGroup, providerName, shownWords, stepScale, typingMs, words } from './lib.js';
 import { choice, setting, translator } from './i18n.js';
 import './killswitch.js';
 import './history.js';
@@ -34,6 +34,12 @@ const ICONS = {
   send: 'M5 12h14M13 6l6 6-6 6',
   history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
   power: 'M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0',
+  back: 'M15 5l-7 7 7 7',
+  copy: 'M9 9h10v10H9zM5 15V5h10',
+  again: 'M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5',
+  info: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 11v5.5M12 7.5v.5',
+  dots: 'M5.5 12h1M11.5 12h1M17.5 12h1',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -146,58 +152,192 @@ async function microphone(on) {
 }
 
 // ---- Panel ----
+// One glass panel that grows up from the pill (SPEC.md "The app window"): the message capsule, the latest result as a card
+// with Copy and Run again, up to 3 earlier results as rows, four live capsules and a hint; the round "..." capsule turns the
+// panel into All settings (settingsView below, the same page) and Back returns. Only results and the words of the user show:
+// no action, no reasoning, no error. The main process closes the window on Esc (here) and when it loses the focus.
+const RESULTS = 4, HINTS = 3;
+// The typing effect: off by the setting or by a system request for less motion.
+const typingOn = () => settings?.values.typingEffect !== false && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Types `text` into `el` word by word, with a caret while it types; `done` runs at the end. Returns a function that stops it.
+function typeInto(el, text, done = () => {}) {
+  const list = words(text);
+  if (!typingOn() || list.length < 1) { el.textContent = text; done(); return () => {}; }
+  const caret = h('span', { class: 'caret' }), began = performance.now();
+  let frame = 0;
+  const step = () => {
+    const n = shownWords(performance.now() - began, list.length);
+    el.textContent = list.slice(0, n).join('');
+    if (n < list.length) { el.append(caret); frame = requestAnimationFrame(step); } else done();
+  };
+  el.textContent = '';
+  step();
+  return () => { cancelAnimationFrame(frame); caret.remove(); };
+}
 function panel() {
-  const feed = h('div', { class: 'feed', 'aria-live': 'polite' });
-  const partial = h('div', { class: 'partial' });
+  const results = (hello.results ?? []).slice(-RESULTS).reverse(); // newest first: { text, ask }
+  let lastAsk = [...(hello.log ?? [])].reverse().find((l) => l.kind === 'you' || l.kind === 'typed')?.text ?? '';
+  let stopTyping = () => {}, mode = 'spot';
+  const running = () => !!state && (state.agent !== 'idle' || state.voice === 'transcribing');
+  const send = (msg) => pilot.send(msg);
+  const set = (key, value) => send({ cmd: 'set', key, value });
+  const values = () => settings?.values ?? null;
+
+  // The message capsule.
+  const dot = h('i', { class: 'dot' });
   const input = h('input', { placeholder: t('panel.typeMessage'), 'aria-label': t('panel.message'), maxlength: '8000' });
-  const submit = () => { const t = input.value.trim(); if (t) { send({ cmd: 'send', text: t }); input.value = ''; } };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') close(); });
-  const mic = iconButton('mic', t('pill.toggle'), () => send({ cmd: 'listen', on: 'toggle' }));
-  const modes = h('div', { class: 'seg', role: 'group', 'aria-label': t('panel.mode') });
-  const modeBtn = (m, label) => h('button', { 'data-v': m, text: label, on: { click: () => send({ cmd: 'mode', mode: m }) } });
-  modes.append(modeBtn('agent', t('panel.agent')), modeBtn('dictate', t('panel.dictate')));
-  const peek = iconButton('eye', t('panel.peek'), () => send({ cmd: 'peek', on: 'toggle' }));
-  root.append(h('div', { class: 'card' }, header('Pilot'), feed,
-    h('div', { class: 'compose' }, input, iconButton('send', t('panel.send'), submit)),
-    h('div', { class: 'bar' }, mic, modes, h('span', { class: 'grow' }),
-      iconButton('stop', t('panel.stop'), () => send({ cmd: 'stop' })), iconButton('plus', t('panel.new'), () => send({ cmd: 'new' })), peek,
-      iconButton('history', t('history'), () => pilot.call('open', 'history')), iconButton('gear', t('settings'), () => pilot.call('open', 'settings')),
-      iconButton('power', t('panel.quit'), () => pilot.call('quit')))));
-  const empty = h('div', { class: 'empty', text: t('panel.empty') });
-  const add = (item) => {
-    empty.remove();
-    feed.insertBefore(h('div', { class: 'item ' + item.kind, text: item.text }), partial);
-    while (feed.children.length > 201) feed.firstChild.remove();
-    feed.scrollTop = feed.scrollHeight;
-  };
-  const fill = (items) => {
-    for (const el of [...feed.querySelectorAll('.item')]) el.remove();
-    if (!items.length) feed.prepend(empty);
-    for (const item of items) add(item);
-  };
-  feed.append(empty, partial);
-  fill(hello.log);
-  const draw = () => {
-    mic.classList.toggle('sel', !!state?.listening);
-    mic.setAttribute('aria-pressed', String(!!state?.listening));
-    mic.style.color = state?.listening ? 'var(--accent)' : '';
-    for (const b of modes.children) { b.classList.toggle('sel', b.dataset.v === state?.mode); b.setAttribute('aria-pressed', String(b.dataset.v === state?.mode)); }
-    peek.style.color = state?.peek ? 'var(--accent)' : '';
-    peek.setAttribute('aria-pressed', String(!!state?.peek));
-    input.placeholder = state?.listening ? placeholder() : t('panel.typeMessage');
-  };
-  listeners.push((ev) => {
-    if (ev.ev === 'settings') applyLineHeight();
-    if (ev.ev === 'log') add(ev);
-    // A history clear removed feed lines in the core: the feed shows what stays.
-    else if (ev.ev === 'history_cleared') pilot.call('feed').then((items) => Array.isArray(items) && fill(items));
-    else if (ev.ev === 'partial') { partial.textContent = ev.text; feed.scrollTop = feed.scrollHeight; }
-    else if (ev.ev === 'final' || (ev.ev === 'state' && !ev.listening)) partial.textContent = '';
-    if (ev.ev === 'state') draw();
+  const submit = () => { const v = input.value.trim(); if (v) { send({ cmd: 'send', text: v }); input.value = ''; } };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  const mic = h('button', { class: 'round', title: t('panel.mic'), 'aria-label': t('panel.mic') }, icon('mic'));
+  // A tap toggles the mic; a press held for 0.45 s listens while it lasts.
+  let held = null;
+  mic.addEventListener('pointerdown', (e) => { if (e.button === 0) held = { was: !!state?.listening, at: performance.now() }; if (held && !held.was) send({ cmd: 'listen', on: 'toggle' }); });
+  mic.addEventListener('pointerup', () => { if (held && (held.was || performance.now() - held.at > 450)) send({ cmd: 'listen', on: 'toggle' }); held = null; });
+  mic.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); send({ cmd: 'listen', on: 'toggle' }); } });
+  const stop = h('button', { class: 'round solid-accent', title: t('panel.stop'), 'aria-label': t('panel.stop'), hidden: '', on: { click: () => send({ cmd: 'stop' }) } }, icon('stop'));
+  const msgcap = h('div', { class: 'msgcap' }, dot, input, mic, stop);
+
+  // The results.
+  const ask = h('div', { class: 'askline' });
+  const rtext = h('div', { class: 'rtext', 'aria-live': 'polite' });
+  const copyBtn = h('button', { class: 'round small', title: t('panel.copy'), 'aria-label': t('panel.copy') }, icon('copy'));
+  copyBtn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(results[0].text); } catch { return; }
+    copyBtn.replaceChildren(icon('check'));
+    setTimeout(() => copyBtn.replaceChildren(icon('copy')), 1200);
   });
-  draw();
-  applyLineHeight();
+  const again = h('button', { class: 'round small', title: t('panel.again'), 'aria-label': t('panel.again'), on: { click: () => { if (results[0]?.ask) send({ cmd: 'send', text: results[0].ask }); } } }, icon('again'));
+  const rcard = h('div', { class: 'rcard' }, rtext, h('div', { class: 'racts' }, copyBtn, again));
+  const prev = h('div', { class: 'rows-prev' });
+  const resultBox = h('div', { class: 'results', style: 'display:flex;flex-direction:column;gap:8px' }, ask, rcard, prev);
+  const empty = h('div', { class: 'emptynote', text: t('panel.empty') });
+
+  // The live capsules.
+  const cap = (label) => { const value = h('b'), el = h('button', { class: 'cap' }, h('small', { text: label }), value); return { el, value }; };
+  const voice = cap(t('cap.voice')), lang = cap(t('cap.language')), size = cap(t('cap.popup')), modeCap = cap(t('cap.mode'));
+  voice.el.addEventListener('click', () => { if (values()) set('voiceReply', !values().voiceReply); });
+  const langName = (v) => (v === 'el' ? t('lang.el') : v === 'mix' ? `${t('lang.el')}+${t('lang.en')}` : v === 'auto' ? t('cap.auto')
+    : (settings?.options?.lang ?? []).find((o) => o.value === v)?.label ?? v);
+  // A tap cycles Greek, Greek and English, Auto; a long press lists every language.
+  const list = h('ul', { class: 'langlist', role: 'listbox', 'aria-label': t('cap.language'), hidden: '' });
+  let pressTimer = null, long = false;
+  lang.el.addEventListener('pointerdown', () => { long = false; pressTimer = setTimeout(() => { long = true; showLangs(!list.hidden ? false : true); }, 450); });
+  lang.el.addEventListener('pointerup', () => clearTimeout(pressTimer));
+  lang.el.addEventListener('click', () => { if (long) return; if (values()) set('lang', nextLang(values().lang)); });
+  function showLangs(on) {
+    list.hidden = !on;
+    if (!on) return;
+    const choices = settings?.options?.lang ?? [];
+    list.replaceChildren(...choices.map((o) => h('li', { role: 'option', class: o.value === values()?.lang ? 'sel' : '', 'aria-selected': String(o.value === values()?.lang), text: choice(t, 'lang', o, document.documentElement.lang || 'en').label,
+      on: { mousedown: (e) => { e.preventDefault(); set('lang', o.value); list.hidden = true; } } })));
+  }
+  const minus = h('i', { text: '−', role: 'button', 'aria-label': t('settings.less', { label: t('cap.popup') }) });
+  const plus = h('i', { text: '+', role: 'button', 'aria-label': t('settings.more', { label: t('cap.popup') }) });
+  const scaleText = h('span');
+  size.value.classList.add('steps');
+  size.value.append(minus, scaleText, plus);
+  const step = (d) => { if (values()) { const n = stepScale(values().popupScale, d); if (n !== values().popupScale) set('popupScale', n); } };
+  minus.addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
+  plus.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
+  size.el.addEventListener('click', () => {});
+  modeCap.el.addEventListener('click', () => send({ cmd: 'mode', mode: state?.mode === 'agent' ? 'dictate' : 'agent' }));
+  const more = h('button', { class: 'round more', title: t('panel.all'), 'aria-label': t('panel.all'), on: { click: () => view('settings') } }, icon('dots'));
+  const caps = h('div', { class: 'caps' }, voice.el, lang.el, size.el, modeCap.el, more);
+
+  // The hint rotates among three examples.
+  const hint = h('div', { class: 'hint' });
+  let hintAt = 0;
+  const hintText = () => { hint.textContent = t(`hint.${hintAt + 1}`); };
+  setInterval(() => { if (mode !== 'spot' || document.hidden) return; hint.classList.add('fade'); setTimeout(() => { hintAt = (hintAt + 1) % HINTS; hintText(); hint.classList.remove('fade'); }, 250); }, 9000);
+
+  const spot = h('div', { class: 'spot', style: 'display:contents' }, msgcap, resultBox, empty, caps, hint, list);
+  const card = h('div', { class: 'glass glass-card' }, spot);
+  root.append(card);
+  const pane = h('div', { class: 'pane', hidden: '' });
+  card.append(pane);
+  let settingsBuilt = false;
+  function view(next) {
+    mode = next;
+    spot.hidden = next !== 'spot';
+    spot.style.display = next === 'spot' ? 'contents' : 'none';
+    pane.hidden = next !== 'settings';
+    card.classList.toggle('on-settings', next === 'settings');
+    if (next === 'settings' && !settingsBuilt) { settingsBuilt = true; settingsView(pane, () => view('spot')); }
+    if (next === 'spot') input.focus();
+    list.hidden = true;
+    fit();
+  }
+  // The window is as tall as the card: the main process keeps its bottom edge above the pill.
+  let lastH = 0;
+  function fit() {
+      const hgt = card.classList.contains('on-settings') ? 700 : Math.ceil(card.offsetHeight) + 16;
+    if (hgt === lastH) return;
+    lastH = hgt;
+    pilot.call('resize', hgt);
+  }
+  new ResizeObserver(() => { if (mode === 'spot') fit(); }).observe(card);
+
+  function drawResults() {
+    const first = results[0];
+    const busy = running();
+    resultBox.hidden = !first && !busy;
+    empty.hidden = !!first || busy;
+    ask.hidden = !lastAsk;
+    ask.textContent = lastAsk;
+    rcard.classList.toggle('running', busy);
+    rcard.querySelector('.racts').hidden = !first;
+    rtext.hidden = !first;
+    again.disabled = !first?.ask;
+    prev.replaceChildren(...results.slice(1, RESULTS).map((r) => {
+      const b = h('button', { class: 'prev', text: r.text, 'aria-expanded': 'false' });
+      b.addEventListener('click', () => { b.classList.toggle('open'); b.setAttribute('aria-expanded', String(b.classList.contains('open'))); fit(); });
+      return b;
+    }));
+  }
+  function drawState() {
+    const o = state?.listening ? 'listening' : running() ? 'working' : dot.dataset.state === 'done' ? 'done' : 'idle';
+    dot.dataset.state = o;
+    mic.classList.toggle('rec', !!state?.listening);
+    mic.setAttribute('aria-pressed', String(!!state?.listening));
+    stop.hidden = !running();
+    mic.hidden = running();
+    input.placeholder = state?.listening ? placeholder() : t('panel.typeMessage');
+    modeCap.value.textContent = t(state?.mode === 'dictate' ? 'panel.dictate' : 'panel.agent');
+    drawResults();
+  }
+  function drawSettings() {
+    const v = values();
+    voice.value.textContent = v ? t(v.voiceReply ? 'cap.on' : 'cap.off') : '';
+    voice.value.classList.toggle('on', !!v?.voiceReply);
+    lang.value.textContent = v ? langName(v.lang) : '';
+    scaleText.textContent = v ? `${Number(v.popupScale).toFixed(1)}×` : '';
+    applyLineHeight();
+    if (v && typeof v.popupScale === 'number') document.documentElement.style.setProperty('--pop-scale', String(v.popupScale));
+  }
+  listeners.push((ev) => {
+    if (ev.ev === 'settings') drawSettings();
+    else if (ev.ev === 'state') drawState();
+    else if (ev.ev === 'log' && (ev.kind === 'you' || ev.kind === 'typed')) { lastAsk = ev.text; drawResults(); }
+    else if (ev.ev === 'done' && ev.ok === true && ev.summary) {
+      results.unshift({ text: ev.summary, ask: lastAsk });
+      results.length = Math.min(results.length, RESULTS);
+      dot.dataset.state = 'done';
+      setTimeout(() => { dot.dataset.state = state?.listening ? 'listening' : running() ? 'working' : 'idle'; }, 3000);
+      stopTyping();
+      stopTyping = typeInto(rtext, ev.summary);
+      drawState();
+    }
+    if (ev.ev === 'level') dot.style.setProperty('--level', String(ev.rms));
+  });
+  card.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented && mode === 'spot') { if (!list.hidden) list.hidden = true; else close(); }
+  });
+  hintText();
+  drawSettings();
+  drawState();
+  if (results[0]) rtext.textContent = results[0].text;
   input.focus();
+  window.addEventListener('focus', () => { if (mode === 'spot') input.focus(); });
 }
 
 // ---- Settings ----
@@ -275,8 +415,17 @@ function fetchModels(id, redraw) {
     redraw();
   });
 }
-const provRow = (key, label, help, ...ctl) => h('div', { class: 'row wrap', 'data-key': key },
-  h('div', { class: 'name' }, h('span', { text: label }), h('small', { text: help })), h('div', { class: 'ctl' }, ...ctl));
+// The settings window and panel show the help after a tap on (i); the first-run steps show only the rows.
+let tapHelp = false;
+const provRow = (key, label, help, ...ctl) => {
+  const el = h('div', { class: 'row wrap', 'data-key': key }, h('div', { class: 'name' }, h('span', { text: label }), h('small', { text: help })), h('div', { class: 'ctl' }, ...ctl));
+  if (help && tapHelp) {
+    const b = h('button', { class: 'info', type: 'button', title: t('settings.info'), 'aria-label': t('settings.info'), 'aria-expanded': 'false' }, icon('info'));
+    b.addEventListener('click', () => { el.classList.toggle('open'); b.setAttribute('aria-expanded', String(el.classList.contains('open'))); });
+    el.querySelector('.name > span').append(b);
+  }
+  return el;
+};
 // The key of a provider: a password field, and after a save only "Key saved" and Remove. The key never comes back.
 function keyRow(p, { say, redraw }) {
   const help = t(p.kind !== 'compat' ? 'provider.keyHelpSub' : p.key === 'required' ? 'provider.keyHelp' : 'provider.keyHelpOptional', { name: p.name });
@@ -358,8 +507,10 @@ function modelRow(p, { set, say, redraw }) {
 // `model` the model row of a compat provider (the settings view puts that one in the place of its model setting).
 const providerRows = (p, ctx, model) => [p.key !== 'none' ? keyRow(p, ctx) : null, p.local ? baseUrlRow(p, ctx) : null,
   model && p.kind === 'compat' ? modelRow(p, ctx) : null].filter(Boolean);
-function settingsView() {
-  document.body.classList.add('solid');
+// `host`: where it draws (the page, or the pane of the panel); `back`: given when it sits in the panel, for the Back arrow.
+function settingsView(host = root, back = null) {
+  const inPanel = !!back;
+  if (!inPanel) document.body.classList.add('solid');
   const notice = h('div', { class: 'notice', role: 'alert', hidden: '' });
   const search = h('input', { class: 'search', type: 'search', placeholder: t('settings.search'), 'aria-label': t('settings.search'), maxlength: '60' });
   const rows = h('div', { class: 'rows' });
@@ -368,7 +519,10 @@ function settingsView() {
   const checks = h('section', { class: 'group checks', 'aria-label': t('settings.checkSetup'), 'aria-live': 'polite', hidden: '' });
   const checkBtn = h('button', { text: t('settings.checkSetup'), on: { click: checkSetup } });
   const tools = h('div', { class: 'bar tools' }, h('button', { text: t('history'), on: { click: () => pilot.call('open', 'history') } }), h('span', { class: 'grow' }), checkBtn);
-  root.append(h('div', { class: 'card' }, header(t('settings')), h('div', { class: 'searchbar' }, search), tools, notice, checks, rows, foot, file));
+  // In the panel the head has a Back arrow, and the Quit Pilot button that the old panel header had (as Quit in the tray menu).
+  const head = inPanel ? h('div', { class: 'head' }, iconButton('back', t('panel.back'), back), h('h1', { text: t('panel.all') }), iconButton('power', t('panel.quit'), () => pilot.call('quit'))) : header(t('settings'));
+  if (inPanel) host.append(head, h('div', { class: 'searchbar' }, search), tools, notice, checks, rows, foot, file);
+  else host.append(h('div', { class: 'card' }, head, h('div', { class: 'searchbar' }, search), tools, notice, checks, rows, foot, file));
   const say = (text, kind = 'bad') => { notice.textContent = text; notice.className = 'notice ' + kind; notice.hidden = false; };
   const set = (key, value) => { notice.hidden = true; send({ cmd: 'set', key, value }); };
   let voiceList = null; // speech.models.list() voices, or { error }
@@ -376,8 +530,13 @@ function settingsView() {
   const progress = new Map(); // voice id -> text of its download
   const busy = new Set(); // voice ids with a sample or a removal running
 
-  const row = (spec, ctl) => h('div', { class: 'row', 'data-key': spec.key },
+  // The help shows only after a tap on the small (i).
+  const info = (rowEl) => { const b = h('button', { class: 'info', type: 'button', title: t('settings.info'), 'aria-label': t('settings.info'), 'aria-expanded': 'false' }, icon('info'));
+    b.addEventListener('click', () => { rowEl.classList.toggle('open'); b.setAttribute('aria-expanded', String(rowEl.classList.contains('open'))); }); return b; };
+  const row = (spec, ctl) => { const el = h('div', { class: 'row', 'data-key': spec.key },
     h('div', { class: 'name' }, h('span', { text: spec.label }), h('small', { text: spec.help })), h('div', { class: 'ctl' }, ctl));
+    if (spec.help) el.querySelector('.name > span').append(info(el));
+    return el; };
   function field(spec, value) {
     // Text settings without a list of choices: the server address, and the token (never shown, only whether it is set).
     const input = h('input', { class: 'text', 'aria-label': spec.label, maxlength: spec.secret ? '100' : '200', autocomplete: 'off', spellcheck: 'false',
@@ -527,6 +686,7 @@ function settingsView() {
     // Labels and help in the UI language; the search finds the English words too.
     const schema = raw.map((s) => ({ ...setting(t, s), english: `${s.label} ${s.help}` }));
     applyLineHeight();
+    tapHelp = true;
     for (const group of groups) {
       const name = t(`group.${group}`);
       const specs = schema.filter((s) => s.group === group && (all || basic(s.key)) && (!q || `${s.label} ${s.help} ${s.english} ${s.key} ${name}`.toLowerCase().includes(q)));
@@ -537,6 +697,7 @@ function settingsView() {
         ...specs.flatMap((s) => rowsOf(s, read(s.key), options[s.key])),
         ...(extra.length ? [h('h3', { text: t('settings.voices') }), ...extra] : [])));
     }
+    tapHelp = false;
     if (!rows.children.length) rows.append(h('div', { class: 'row muted', text: t('settings.noMatch') }));
     if (!q) rows.append(h('button', { class: 'more', 'aria-expanded': String(advanced), text: t(advanced ? 'settings.fewer' : 'settings.advanced'),
       on: { click: () => { advanced = !advanced; draw(); } } }));
@@ -544,7 +705,7 @@ function settingsView() {
   search.addEventListener('input', draw);
   // The window hides on close: the next time it shows, it starts with the basic rows again.
   document.addEventListener('visibilitychange', () => { if (document.hidden && advanced) { advanced = false; draw(); } });
-  document.addEventListener('keydown', (e) => {
+  (inPanel ? host : document).addEventListener('keydown', (e) => {
     if (!recording) {
       if (e.key === 'Escape' && !e.defaultPrevented) { if (search.value) { search.value = ''; draw(); } else close(); }
       else if ((e.ctrlKey || e.metaKey) && e.key === 'f') { e.preventDefault(); search.focus(); }
@@ -580,7 +741,9 @@ function settingsView() {
 
 // ---- Popups ----
 // Only the answer of a request shows: the `summary` of a `done` with ok true. Actions, the text of the agent during a
-// turn and every failure stay out (the feed and `pilot tail` have them); SPEC.md "Popups".
+// turn and every failure stay out (the feed and `pilot tail` have them); SPEC.md "Popups". Each answer is a glass card with
+// the Orb dot in the done colour, no title and no button (the window takes no mouse, so there is no Copy here). It fades in
+// and rises 8 px, types in word by word (typeInto), and stays popupSeconds from the END of typing.
 function popups() {
   const list = h('div', { class: 'popups' });
   root.append(list);
@@ -588,13 +751,16 @@ function popups() {
   const scale = () => { const v = settings?.values.popupScale; if (typeof v === 'number') document.documentElement.style.setProperty('--pop-scale', String(v)); };
   function push(text, ms) {
     if (settings?.values.popups === false) return;
-    const card = h('div', { class: 'pop answer', text });
-    list.prepend(card);
-    while (list.children.length > 2) list.lastChild.remove();
-    card.timer = setTimeout(() => {
+    const body = h('span', { class: 'ptext' });
+    const card = h('div', { class: 'pop answer glass' }, h('i', { class: 'dot' }), body);
+    list.append(card);
+    while (list.children.length > 2) list.firstChild.remove();
+    const leave = () => {
       card.classList.add('gone');
       card.timer = setTimeout(() => { card.remove(); if (!list.children.length) pilot.call('show', false); }, 300);
-    }, ms);
+    };
+    // The time counts from the end of typing.
+    card.stop = typeInto(body, text, () => { card.timer = setTimeout(leave, ms); });
     pilot.call('show', true);
   }
   listeners.push((ev) => {

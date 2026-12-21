@@ -78,7 +78,7 @@ Events (daemon -> subscribed clients):
 | `partial` | `text` (live grey text of the current part) |
 | `final` | `text`, `engine`, `mode` (one spoken part, final) |
 | `typed` | `text` (dictate mode wrote it) |
-| `agent_text` | `text` (one assistant text block, whole) |
+| `agent_text` | `text` (the final text of a turn, whole. Text that the agent writes between tool calls is narration: it goes to the day log as kind `narration` and never to this event or the feed) |
 | `action` | `tool`, `desktop` ("own","user"), `label` (short human text, e.g. "Click Save at 812,440"), `x`?, `y`? |
 | `cursor` | `desktop`, `x`, `y`, `phase` ("move","click","drag","type","hide"). On `user`, x and y are desktop pixels: the box around all monitors starts at 0,0. The overlay draws one layer window per monitor and shows the cursor on the monitor that holds the point |
 | `peek` | `path` (absolute jpg), `seq`, `w`, `h` (frame size), `cx`, `cy` (agent cursor in frame pixels or null) |
@@ -149,6 +149,7 @@ Schema, defaults and allowed values (the daemon is the only validator; the widge
 | `popups` | `true` | boolean: show the answer popup |
 | `popupSeconds` | `5` | integer 2..20: how long an answer popup stays, from the moment it shows, plus 1 s per 15 words of the answer |
 | `popupScale` | `1.5` | 1.0 is the old size; 0.8 to 2.0, step 0.1 (group Appearance, label "Popup text size"): the scale of the text of the answer popup and of its box. A change applies at once |
+| `typingEffect` | `true` | boolean (group Appearance, label "Typing effect"): the answer of the popup and of the result card appears word by word (see "The app window"). Off, or a system setting for less motion, shows the text at once |
 | `pill` | `always` | `always`, `active` (the pill hides when the mic is off and Claude is idle, 4 s after the last event) |
 
 Control socket additions:
@@ -185,6 +186,27 @@ When a request shares 2+ words and a Dice score of 0.5+ with a route, or names a
 turn a `[Pilot memory]` block after the user's words: the old steps and the error classes seen on those sites. The old answer
 is not sent back. The
 feed shows only the user's words. A failed or stopped turn is logged and teaches lessons, but keeps no route.
+
+### v8 autonomy, facts and continuity (src/memory.js, src/providers/common.js, src/addressed.js)
+
+- One request, one turn. The prompt tells the agent to finish the whole task, to find an answer itself (open tabs,
+  browser history, page content, files, memory) and to use a sensible default instead of a question. It names the
+  choice in the result. It asks only when it cannot go on without the user (a password, a code, a physical document),
+  in one short question. When a turn that used tools ends with a question that is not of that kind, the provider
+  sends once per request the message "Go on with your best default" in the same turn. The question is narration.
+- `facts.json` (0600, state folder): `[{ key, value, source, updated, uses }]`, at most 300. `source` is `user` or
+  `agent`. A fact that looks like a secret (`src/redact.js` changes it, or its key names a password, token or code) is
+  never stored. The agent tool `memory` has `action` `remember` (`key`, `value`), `recall` (`query`: a word search of
+  key and value, empty lists the most used) and `forget` (`key`). A user sentence that starts with "remember" or
+  "θυμήσου" saves its text at once as a fact of source `user`. The 40 most used facts go into the system prompt of
+  every new session, fenced as data. Memory off stops the facts and the carry.
+- Continuity: when a session ends by age or size (not by the user's New), the code writes a summary of the last turns
+  from the turn log (goal, what was done, open steps; at most 1500 characters, no model call). The first prompt of the
+  new session carries it until that session saves its first turn.
+- Narration: a provider emits `narration` for text before a tool call; only the final text of a turn is `text`. The
+  daemon writes narration to the day log only.
+- Stray words: while a request is held or a turn runs, a short part that is no command (thanks, okay, bye, yes, noise
+  words, in English and Greek) does not join or replace the request and starts no turn. A stop word still stops it.
 
 ## 1.0 daemon
 
@@ -426,3 +448,27 @@ comes from `System.Windows.Forms.Screen` with per-monitor DPI (physical pixels, 
 (points, Retina scale). A capture of one monitor is `CopyFromScreen` of its rectangle (Windows) or `screencapture -R` plus
 `sips` (macOS). One monitor, or a list that cannot be read: the one-screen grab of nut-js, monitor "main". The Electron
 cursor overlay has one window per display; a cursor event goes to the window of the display that holds the point.
+
+## The app window (v7)
+
+One glass panel, about 460 px wide, opens from the pill (a click; the Electron app and the Linux overlay do the same). It
+grows up from the pill. Esc or a click outside closes it back to the pill. Views of the panel: `spotlight` and `settings`
+(All settings; the Back arrow returns).
+
+- Spotlight, top to bottom: the message capsule (type and Enter, or the round mic button; while a request runs, a round
+  Stop button takes the place of the mic); the latest result as a card with Copy and Run again, and at most 3 earlier
+  results as one-line rows (a tap expands one); one row of 4 live capsules; one grey hint line that rotates among 3
+  examples of changing Pilot by speaking.
+- Only results and the words of the user show here: never an action, reasoning or an error (the rule of the popups).
+  A result is the `summary` of a `done` with ok true. Run again sends the words of the user that came before it.
+- Live capsules, one tap each, no sheet: Voice reply (`voiceReply` on or off), Language (`lang`: `el`, `mix`, `auto` in
+  turn; a long press lists every language), Popup size (`popupScale`, `-` and `+` in steps of 0.1), Mode (`mode` command:
+  agent or dictate). A fifth round capsule opens All settings.
+- All settings: a search field, the groups as small grey headers, one glass row per setting (switch, stepper or a custom
+  dropdown, never a native select); the help of a row shows only after a tap on its (i). No visible scrollbar.
+- The answer popup is a rounded glass card (radius 22) near the pill with the Orb in the done colour as a dot on the
+  left, no title and no button except a small Copy on hover. It fades in and rises 8 px, and fades out.
+- Typing effect: the text of an answer appears word by word, 28 ms per word, the whole effect at most 1.2 s, with a soft
+  caret at the end while it types. The popup time (`popupSeconds` + 1 s per 15 words) counts from the end of typing. The
+  result card of the spotlight uses the same effect. `typingEffect` false, or a system setting for reduced motion
+  (the freedesktop `enable-animations` false, or `prefers-reduced-motion`), shows the text at once.

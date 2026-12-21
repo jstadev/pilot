@@ -151,6 +151,8 @@ export const SCHEMA = [
     help: 'The answer stays this long from the moment it shows, and 1 second more per 15 words.', range: { min: 2, max: 20, step: 1 } },
   { key: 'popupScale', type: 'number', default: 1.5, group: 'Appearance', label: 'Popup text size',
     help: 'The size of the text of the answer popup and of its box. 1.0 is the old size.', range: { min: 0.8, max: 2.0, step: 0.1 } },
+  { key: 'typingEffect', type: 'boolean', default: true, group: 'Appearance', label: 'Typing effect',
+    help: 'Answers appear word by word. Off shows the whole text at once. A system setting for less motion also shows it at once.' },
   { key: 'cloudUrl', type: 'string', default: '', group: 'Pilot Cloud', label: 'Server address',
     help: 'The https address of your Pilot Cloud server. Leave it empty to remove it.', check: cloudUrl,
     error: 'cloudUrl must be an https address, like "https://cloud.example.com", or empty to remove it.' },

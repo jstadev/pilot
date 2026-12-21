@@ -7,6 +7,17 @@ export const answerMs = (text, seconds) => Math.round((seconds + (String(text).t
 // The popup window for the popupScale setting: its box (at scale 1) is 536 by 260 px; the text grows with it.
 export const popupSize = (scale) => ({ width: Math.round(536 * scale), height: Math.round(260 * scale) });
 
+// The typing effect of the answer popup and of the result card (SPEC.md "The app window"): the words of a text each with
+// the space after it, the whole effect 28 ms per word and at most 1.2 s, and how many words show after `elapsed` ms.
+export const words = (text) => String(text).match(/\S+\s*/g) ?? [];
+export const typingMs = (count) => Math.min(1200, count * 28);
+export const shownWords = (elapsed, count) => (count === 0 ? 0 : Math.min(count, Math.ceil(elapsed / (typingMs(count) / count)) || 1));
+
+// The live capsules: the next value of the spoken language (Greek, Greek and English, Auto in turn; any other value goes to
+// Greek first) and the popup size in steps of 0.1 between 0.8 and 2.0.
+export const nextLang = (lang) => (lang === 'el' ? 'mix' : lang === 'mix' ? 'auto' : 'el');
+export const stepScale = (scale, d) => Math.max(0.8, Math.min(2.0, Number((Math.round(scale * 10) / 10 + d / 10).toFixed(1))));
+
 // The agent's name in UI text: the provider the user signed in to, or "the agent" while the settings have no provider.
 const PROVIDER_NAMES = { claude: 'Claude', codex: 'ChatGPT' };
 export const providerName = (values) => PROVIDER_NAMES[values?.provider] ?? null;
