@@ -778,7 +778,9 @@ PanelWindow {
         const w = mapToItem(win.contentItem, m.x, m.y); gx = w.x; gy = w.y
       }
       onPositionChanged: (m) => {
-        if (!dragged && Math.abs(m.x - px) + Math.abs(m.y - py) < 5) return;
+        // hoverEnabled sends moves with no button down too: only a pressed pointer drags (the pill ran from the cursor).
+        if (!pressed) return;
+        if (!dragged && Math.abs(m.x - px) + Math.abs(m.y - py) < 8) return;
         if (!dragged && pos.x < 0) pos.x = win.margins.left + (win.screenW - win.implicitWidth) / 2;
         dragged = true;
         ask()
