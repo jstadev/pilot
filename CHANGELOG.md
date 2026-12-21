@@ -2,7 +2,22 @@
 
 Each entry lists the changes that you notice as a user. The version numbers follow [Semantic Versioning](https://semver.org/).
 
-## 0.5.2 (unreleased)
+## 0.5.3 (2026-12-21)
+
+- Pilot works on your real screens and on every monitor (Linux; macOS and Windows monitor lists too). A Lock-on cursor
+  shows where it acts.
+- Pilot keeps working while you use the mouse: web pages go through its own Chrome window, other apps through
+  accessibility actions or a short borrow of the pointer when you pause.
+- No permission prompts and no blocked actions: installing Pilot is the permission. Pilot can change its own settings
+  when you ask ("make the popup bigger").
+- One sentence is one request: a short pause no longer splits it, and speech that continues a request joins it.
+- The popup shows only the result, in a glass card, with a typing effect. Popup text size setting (default 1.5).
+- New round glass pill with a live voice wave; purple is the main colour; the name on screen is always Pilot.
+- New app window: a click on the pill opens the message capsule, the latest results and four one-tap settings.
+- Cloud speech falls back to local speech when the cloud fails. Dictate mode lasts one mic session.
+- Linux: Pilot is in the app menu.
+
+## 0.5.2 (2026-12-18)
 
 - First open-source release: the code is public; the self-hosted speech server option is removed; Pilot Cloud needs
   an address you enter.
